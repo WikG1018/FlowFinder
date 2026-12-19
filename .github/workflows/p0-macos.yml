@@ -30,14 +30,24 @@ jobs:
       - name: Parse Swift
         run: |
           git ls-files -z 'FlowFinder/FlowFinder/*.swift' 'FlowFinder/Tests/*.swift' | xargs -0 xcrun swiftc -frontend -parse
-      - name: Prepare referenced empty resource directory missing in upstream
-        run: mkdir -p FlowFinder/FlowFinder/Resources/Icons
+      - name: Stage the UI source snapshots used by scripts/swift-test.sh
+        run: |
+          test -d FlowFinder/FlowFinder/Resources/Icons
+          mkdir -p /tmp/ff-src-snapshot
+          cd FlowFinder/FlowFinder
+          while IFS= read -r f
+          do
+            flat="${f//\//__}"
+            cp "$f" "/tmp/ff-src-snapshot/$flat"
+          done < <(find UI -name '*.swift')
+          test -s /tmp/ff-src-snapshot/UI__FileListView.swift
+          test -s /tmp/ff-src-snapshot/UI__SwiftUI__Sidebar__FFSidebarSwiftUIView.swift
       - name: Build and run targeted XCTest
         env:
           FF_TESTING: 1
         run: |
           set -o pipefail
-          xcodebuild -project FlowFinder/FlowFinder.xcodeproj -scheme FlowFinderTests -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/DerivedData" -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO -only-testing:FlowFinderTests/FFDockActionWiringTests -only-testing:FlowFinderTests/TagRuleTests -only-testing:FlowFinderTests/FFP0CardSafetyTests test 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E 'error:|fatal|failed|Failing|Test Case|Test Suite|Executed |BUILD |TEST |Resolved source packages|Resolving Package Graph|unable to|warning:.*missing'
+          xcodebuild -project FlowFinder/FlowFinder.xcodeproj -scheme FlowFinderTests -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/DerivedData" -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO -only-testing:FlowFinderTests/FFDockActionWiringTests -only-testing:FlowFinderTests/TagRuleTests -only-testing:FlowFinderTests/FFP0CardSafetyTests -only-testing:FlowFinderTests/FFCardEditingV081Tests/testSpaceKeyTogglesPreviewCardOpenAndClosedAndRestoresListFocus -only-testing:FlowFinderTests/FFCardEditingV081Tests/testPreviewCardFocusedSpaceKeyClosesPreviewAndRestoresSourceListFocus -only-testing:FlowFinderTests/FFSpecialCardsAndPluginsSmokeTests/testSpacebarQuickLookOpensPreviewCardAndStaysVisibleAfterHandoff -only-testing:FlowFinderTests/FFSpecialCardsAndPluginsSmokeTests/testBuiltinPluginsHotToggleUpdatesUIAndSearchSeams test 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E 'error:|fatal|failed|Failing|Test Case|Test Suite|Executed |BUILD |TEST |Resolved source packages|Resolving Package Graph|unable to|warning:.*missing'
       - name: Check scan
         if: steps.scan.outcome == 'failure'
         run: exit 1
