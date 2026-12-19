@@ -4,6 +4,155 @@ import AppKit
 
 @MainActor
 final class FFP0CardSafetyTests: XCTestCase {
+    func testSearchDockOnlyActsOnTheRenderedCardAndExactResult() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        func payload(_ parent: String) throws -> FFDockPayload {
+            let dir = root.appendingPathComponent(parent)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent("same.txt")
+            try Data().write(to: url)
+            var data = FFDockPayload()
+            data.selectedFiles = [FileEntry(path: url.path, name: url.lastPathComponent, isDirectory: false)]
+            return data
+        }
+        let a = try payload("A")
+        let b = try payload("B")
+        let model = FFBottomDockViewModel()
+        let box = FFDockPayloadBox(b)
+        let card = UUID()
+        var focus = card
+        var live = b.selectedFiles.first?.path
+        box.searchSelectedPath = { live }
+        let callbacks = FFBottomDockV2Callbacks()
+        var sent: [String] = []
+        callbacks.action = { _ in XCTFail("搜索不能回退到活动目录") }
+        callbacks.rename = { _ in XCTFail("不能借用目录的改名入口") }
+        callbacks.toggleTag = { _ in XCTFail("不能改目录选中项的标签") }
+        callbacks.commitComment = { _ in XCTFail("不能改目录选中项的注释") }
+        callbacks.searchAction = { target, _ in
+            if let path = target.resolve(focus: focus, model: model, box: box) {
+                sent.append(path)
+            }
+        }
+        model.apply(capability: .search, payload: b, cardID: card)
+        model.setState(.expanded)
+        let actions = callbacks.forSelection(in: model)
+        XCTAssertEqual(model.slots, [.action(.copy), .action(.share)])
+        XCTAssertTrue(model.overflowActions.isEmpty)
+        actions.action(.share)
+        actions.action(.showInfo)
+        actions.action(.copy)
+        actions.openPreviewCard([], 0)
+        actions.rename("renamed")
+        actions.toggleTag("#ffffff")
+        actions.commitComment("comment")
+        XCTAssertEqual(sent.count, 4)
+        XCTAssertEqual(Set(sent), Set(model.payload.selectedFiles.map(\.path)))
+        sent.removeAll()
+        focus = UUID()
+        actions.action(.share)
+        focus = card
+        live = a.selectedFiles.first?.path
+        actions.action(.showInfo) // SwiftUI 还没上报新选中项
+        box.update(a)
+        model.apply(capability: .search, payload: a, cardID: card)
+        XCTAssertEqual(FFWindowDockCoordinator.state(for: model, capability: .search), .expanded)
+        actions.openPreviewCard([], 0)
+        XCTAssertTrue(sent.isEmpty)
+        let fresh = callbacks.forSelection(in: model)
+        fresh.action(.share)
+        XCTAssertEqual(sent, a.selectedFiles.map(\.path))
+        try fm.removeItem(atPath: try XCTUnwrap(live))
+        fresh.action(.share)
+        var directory = a
+        directory.selectedFiles += b.selectedFiles
+        model.apply(capability: .folder, payload: directory)
+        actions.action(.share)
+        XCTAssertEqual(sent.count, 1)
+    }
+
+    func testPreviewCloseFromHeaderPillAndTabPreservesTheRightDraft() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let host = MainWindowController(startsWithSinglePane: false, showImmediately: false, runsSelfTests: false)
+        let presenter = FFGlassDialogPresenter.shared
+        let old = presenter.testInterceptor
+        defer {
+            presenter.testInterceptor = old
+            FFPreviewToolPage.shared.closeAndDetach()
+            host.endDeckTakeover()
+            host.close()
+        }
+        host.window?.setContentSize(NSSize(width: 1400, height: 860))
+        host.activatePane(.left)
+        _ = host.newTab(in: .left, path: dir.path)
+        host.relayoutCardDeck()
+        host.window?.contentView?.layoutSubtreeIfNeeded()
+        func openDraft(_ file: URL) throws -> (UUID, FFTextEditorCardView) {
+            try "disk".write(to: file, atomically: true, encoding: .utf8)
+            host.openPreviewCard(for: [file.path], startingAt: 0)
+            host.relayoutCardDeck()
+            host.window?.contentView?.layoutSubtreeIfNeeded()
+            let id = try XCTUnwrap(host.cardDeck.cards.first {
+                host.tabSession(for: $0.id)?.state.path == file.path
+            }?.id)
+            let editor = try XCTUnwrap(host.previewEditor(for: id))
+            editor.typeForTesting(file.lastPathComponent + "-draft")
+            return (id, editor)
+        }
+        let a = dir.appendingPathComponent("A.txt")
+        let b = dir.appendingPathComponent("B.txt")
+        let (aID, first) = try openDraft(a)
+        let (bID, second) = try openDraft(b)
+        let order = host.cardDeck.cards.map(\.id)
+        var prompts: [String] = []
+        var choice = 2
+        presenter.testInterceptor = { dialog, _ in
+            prompts.append(dialog.message ?? "")
+            return choice
+        }
+
+        host.cardDeck.onCloseCard?(aID)
+        XCTAssertEqual(prompts.count, 1)
+        XCTAssertTrue(prompts.last?.contains("A.txt") == true)
+        XCTAssertEqual(host.cardDeck.cards.map(\.id), order)
+        XCTAssertNotNil(host.previewOriginSnapshot(for: aID))
+        XCTAssertEqual(first.textForTesting, "A.txt-draft")
+        XCTAssertTrue(first.hasUnsavedChanges)
+        XCTAssertTrue(second.hasUnsavedChanges)
+
+        choice = 1
+        host.globalTopBar.onClosePill?(aID.uuidString)
+        XCTAssertEqual(prompts.count, 2)
+        XCTAssertNil(host.tabSession(for: aID))
+        XCTAssertNil(host.previewOriginSnapshot(for: aID))
+        XCTAssertEqual(try String(contentsOf: a, encoding: .utf8), "disk")
+        XCTAssertTrue(host.previewEditor(for: bID) === second)
+
+        // 以同名目录代替文件，确保即使在可写的 CI 主机上，原子保存也会失败。
+        try fm.removeItem(at: b)
+        try fm.createDirectory(at: b, withIntermediateDirectories: false)
+        choice = 0
+        let target = try XCTUnwrap(host.locateCardSlot(bID))
+        host.closeTab(slot: target.slot, index: target.index)
+        XCTAssertEqual(prompts.count, 3)
+        XCTAssertTrue(prompts.last?.contains("B.txt") == true)
+        XCTAssertNotNil(host.previewOriginSnapshot(for: bID))
+        XCTAssertTrue(host.previewEditor(for: bID) === second)
+        XCTAssertTrue(second.hasUnsavedChanges)
+        XCTAssertFalse(second.errorHiddenForTesting)
+        XCTAssertEqual(second.textForTesting, "B.txt-draft")
+        try fm.removeItem(at: b)
+        host.closePill(bID.uuidString)
+        XCTAssertEqual(prompts.count, 4)
+        XCTAssertNil(host.tabSession(for: bID))
+        XCTAssertEqual(try String(contentsOf: b, encoding: .utf8), "B.txt-draft")
+    }
+
     func testSyncRejectsChangedRootsLateResponsesAndDoubleExecution() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
