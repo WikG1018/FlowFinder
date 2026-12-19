@@ -1,66 +1,49 @@
-name: Validate FlowFinder card regressions on macOS
+name: Check packaged requirements on macOS
 on:
   push:
     branches: [validate/p0-macos-081]
 permissions:
   contents: read
 jobs:
-  regression:
+  archive-fixtures:
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Toolchain
+      - name: Verify app metadata and the package check on temporary test binaries
         run: |
-          ls -d /Applications/Xcode*.app
-          if [ -d /Applications/Xcode_27.0.app ]; then
-            export DEVELOPER_DIR=/Applications/Xcode_27.0.app/Contents/Developer
-            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          set -euo pipefail
+          bash -n scripts/package-beta.sh
+          plist=FlowFinder/FlowFinder/Resources/Info.plist
+          plutil -lint "$plist"
+          test "$(plutil -extract LSMinimumSystemVersion raw "$plist")" = '$(MACOSX_DEPLOYMENT_TARGET)'
+          version="$(awk '/MACOSX_DEPLOYMENT_TARGET = / {print $3}' FlowFinder/FlowFinder.xcodeproj/project.pbxproj | tr -d ';' | sort -u)"
+          test "$version" = 26.0
+          BUILD_DIR="$(mktemp -d)"
+          APP_NAME=FlowFinder
+          DMG_NAME=FlowFinder
+          LABEL=fixture
+          DMG_PATH="$BUILD_DIR/fixture.dmg"
+          ZIP_PATH="$BUILD_DIR/fixture.zip"
+          app="$BUILD_DIR/payload/FlowFinder.app"
+          mkdir -p "$app/Contents/MacOS"
+          plutil -replace LSMinimumSystemVersion -string "$version" -o "$app/Contents/Info.plist" "$plist"
+          xcrun clang -arch arm64 -mmacosx-version-min=26.0 .github/sample.c -o "$app/Contents/MacOS/FlowFinder"
+          hdiutil create -quiet -volname "FF fixture" -srcfolder "$BUILD_DIR/payload" -format UDZO "$DMG_PATH"
+          ditto -c -k --keepParent "$app" "$ZIP_PATH"
+          die() { echo "$1"; exit 1; }
+          verify() {
+            source <(sed -n '/^# 从最终产物读取/,/^)/p' scripts/package-beta.sh)
+          }
+          verify
+          grep -F 'macOS 26.0' "$BUILD_DIR/FlowFinder-fixture.requirements.txt"
+          ZIP_PATH="$BUILD_DIR/mismatch.zip"
+          plutil -replace LSMinimumSystemVersion -string 12.0 "$app/Contents/Info.plist"
+          ditto -c -k --keepParent "$app" "$ZIP_PATH"
+          if verify; then
+            echo "Mismatched ZIP unexpectedly accepted"
+            exit 1
           fi
-          xcodebuild -version
-          swift --version
-          rustc --version
-          git rev-parse HEAD
-      - name: Project static checks
-        id: scan
-        continue-on-error: true
-        run: bash scripts/static-scan.sh
-      - name: Parse Swift
-        run: |
-          git ls-files -z 'FlowFinder/FlowFinder/*.swift' 'FlowFinder/Tests/*.swift' | xargs -0 xcrun swiftc -frontend -parse
-      - name: Stage the UI source snapshots used by scripts/swift-test.sh
-        run: |
-          test -d FlowFinder/FlowFinder/Resources/Icons
-          mkdir -p /tmp/ff-src-snapshot
-          cd FlowFinder/FlowFinder
-          while IFS= read -r f
-          do
-            flat="${f//\//__}"
-            cp "$f" "/tmp/ff-src-snapshot/$flat"
-          done < <(find UI -name '*.swift')
-          test -s /tmp/ff-src-snapshot/UI__FileListView.swift
-          test -s /tmp/ff-src-snapshot/UI__SwiftUI__Sidebar__FFSidebarSwiftUIView.swift
-      - name: Build and run targeted XCTest
-        env:
-          FF_TESTING: 1
-        run: |
-          set -o pipefail
-          xcodebuild -project FlowFinder/FlowFinder.xcodeproj -scheme FlowFinderTests -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/DerivedData" -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO -only-testing:FlowFinderTests/FFDockActionWiringTests -only-testing:FlowFinderTests/TagRuleTests -only-testing:FlowFinderTests/FFP0CardSafetyTests -only-testing:FlowFinderTests/FFCardEditingV081Tests/testSpaceKeyTogglesPreviewCardOpenAndClosedAndRestoresListFocus -only-testing:FlowFinderTests/FFCardEditingV081Tests/testPreviewCardFocusedSpaceKeyClosesPreviewAndRestoresSourceListFocus -only-testing:FlowFinderTests/FFSpecialCardsAndPluginsSmokeTests/testSpacebarQuickLookOpensPreviewCardAndStaysVisibleAfterHandoff -only-testing:FlowFinderTests/FFSpecialCardsAndPluginsSmokeTests/testBuiltinPluginsHotToggleUpdatesUIAndSearchSeams -only-testing:FlowFinderTests/FFPluginSDKV081Tests -only-testing:FlowFinderTests/FFCardEditingV081Tests/testImagePreviewShowsFilmstripAndSwitchesImageOnSelection test 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E 'error:|fatal|failed|Failing|Test Case|Test Suite|Executed |BUILD |TEST |Resolved source packages|Resolving Package Graph|unable to|warning:.*missing'
-      - name: Check scan
-        if: steps.scan.outcome == 'failure'
-        run: exit 1
-  history:
-    runs-on: macos-26
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Check task history
-        working-directory: rust-core
-        run: |
-          cargo test --lib test_task_clear_history
-          cargo test --lib test_ff_task_lifecycle_submit_progress_cancel_history_clear
+          echo "Mismatched ZIP rejected"
