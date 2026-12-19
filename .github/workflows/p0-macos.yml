@@ -34,8 +34,12 @@ jobs:
           hdiutil create -quiet -volname "FF fixture" -srcfolder "$BUILD_DIR/payload" -format UDZO "$DMG_PATH"
           ditto -c -k --keepParent "$app" "$ZIP_PATH"
           die() { echo "$1"; exit 1; }
+          export BUILD_DIR APP_NAME DMG_NAME LABEL DMG_PATH ZIP_PATH
           verify() {
-            source <(sed -n '/^# 从最终产物读取/,/^)/p' scripts/package-beta.sh)
+            {
+              declare -f die
+              sed -n '/^# 从最终产物读取/,/^)/p' scripts/package-beta.sh
+            } | bash -eu
           }
           verify
           grep -F 'macOS 26.0' "$BUILD_DIR/FlowFinder-fixture.requirements.txt"
