@@ -4,6 +4,22 @@ import AppKit
 
 @MainActor
 final class FFP0CardSafetyTests: XCTestCase {
+    func testCancellationRequiresLiveHandlerAndIsConsumedOnce() {
+        let service = FFTaskService()
+        let id = "test-cancel"
+        service.upsert(FFTask(id: id, title: id, detail: "", completedBytes: 0, totalBytes: 1,
+                              state: .paused, startedAt: Date()))
+        service.cancel(id)
+        XCTAssertEqual(service.tasks.first?.state, .paused)
+        var calls = 0
+        service.setCancelHandler(for: id) { calls += 1 }
+        XCTAssertTrue(service.canCancel(id))
+        service.cancel(id)
+        service.cancel(id)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(service.tasks.first?.state, .cancelled)
+        XCTAssertFalse(service.canCancel(id))
+    }
     func testEditorTracksUTF8BufferAfterMultipleChanges() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
         defer { try? FileManager.default.removeItem(at: file) }
@@ -326,6 +342,26 @@ final class FFP0CardSafetyTests: XCTestCase {
 /// 查重卡更是传了空数组 `trashMarkedCopies([])` —— 按钮亮着、点下去什么都不发生。
 /// 下面这些用例把它们钉成「必须调到卡片自己的实现」。
 final class FFDockActionWiringTests: XCTestCase {
+    @MainActor
+    func testClearPreservesFailureAndRetryHandler() {
+        let service = FFTaskService()
+        func add(_ id: String, _ state: FFTaskState) {
+            service.upsert(FFTask(id: id, title: id, detail: "", completedBytes: 0,
+                                  totalBytes: 1, state: state, startedAt: Date()))
+        }
+        add("error", .failed("read"))
+        add("done", .finished)
+        add("cancel", .cancelled)
+        add("paused", .paused)
+        var retried = false
+        service.setRetryHandler(for: "error") { retried = true }
+        service.removeFinished()
+        XCTAssertEqual(service.tasks.map(\.id), ["error", "paused"])
+        XCTAssertTrue(service.canRetry("error"))
+        service.retry("error")
+        XCTAssertTrue(retried)
+    }
+
 
     // MARK: - 1. 载荷盒子：上行动作闭包与载荷通知
 
