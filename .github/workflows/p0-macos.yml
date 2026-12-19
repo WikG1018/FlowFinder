@@ -1,4 +1,4 @@
-name: Validate FlowFinder P0 on macOS
+name: Validate FlowFinder card regressions on macOS
 on:
   push:
     branches: [validate/p0-macos-081]
@@ -51,3 +51,16 @@ jobs:
       - name: Check scan
         if: steps.scan.outcome == 'failure'
         run: exit 1
+  history:
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check task history
+        working-directory: rust-core
+        run: |
+          cargo test --lib test_task_clear_history
+          cargo test --lib test_ff_task_lifecycle_submit_progress_cancel_history_clear
