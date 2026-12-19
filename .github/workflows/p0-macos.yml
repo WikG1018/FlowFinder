@@ -30,6 +30,8 @@ jobs:
       - name: Parse Swift
         run: |
           git ls-files -z 'FlowFinder/FlowFinder/*.swift' 'FlowFinder/Tests/*.swift' | xargs -0 xcrun swiftc -frontend -parse
+      - name: Prepare referenced empty resource directory missing in upstream
+        run: mkdir -p FlowFinder/FlowFinder/Resources/Icons
       - name: Build and run targeted XCTest
         env:
           FF_TESTING: 1
