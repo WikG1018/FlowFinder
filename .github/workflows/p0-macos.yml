@@ -1,0 +1,41 @@
+name: Validate FlowFinder P0 on macOS
+on:
+  push:
+    branches: [validate/p0-macos-081]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          ls -d /Applications/Xcode*.app
+          if [ -d /Applications/Xcode_27.0.app ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.0.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          swift --version
+          rustc --version
+          git rev-parse HEAD
+      - name: Project static checks
+        id: scan
+        continue-on-error: true
+        run: bash scripts/static-scan.sh
+      - name: Parse Swift
+        run: |
+          git ls-files -z 'FlowFinder/FlowFinder/*.swift' 'FlowFinder/Tests/*.swift' | xargs -0 xcrun swiftc -frontend -parse
+      - name: Build and run targeted XCTest
+        env:
+          FF_TESTING: 1
+        run: |
+          set -o pipefail
+          xcodebuild -project FlowFinder/FlowFinder.xcodeproj -scheme FlowFinderTests -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/DerivedData" -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO -only-testing:FlowFinderTests/FFDockActionWiringTests -only-testing:FlowFinderTests/TagRuleTests -only-testing:FlowFinderTests/FFP0CardSafetyTests test 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E 'error:|fatal|failed|Failing|Test Case|Test Suite|Executed |BUILD |TEST |Resolved source packages|Resolving Package Graph|unable to|warning:.*missing'
+      - name: Check scan
+        if: steps.scan.outcome == 'failure'
+        run: exit 1
