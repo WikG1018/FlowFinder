@@ -1,0 +1,66 @@
+name: FlowFinder core audit
+on:
+  push:
+    branches: [validate/audit-integrated-081]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Core regression
+        working-directory: rust-core
+        run: cargo test --lib -- --test-threads=1
+      - name: Static scan
+        if: always()
+        run: bash scripts/static-scan.sh
+  regression:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          ls -d /Applications/Xcode*.app
+          if [ -d /Applications/Xcode_27.0.app ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.0.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          swift --version
+          rustc --version
+          git rev-parse HEAD
+      - name: Project static checks
+        id: scan
+        continue-on-error: true
+        run: bash scripts/static-scan.sh
+      - name: Parse Swift
+        run: |
+          git ls-files -z 'FlowFinder/FlowFinder/*.swift' 'FlowFinder/Tests/*.swift' | xargs -0 xcrun swiftc -frontend -parse
+      - name: Stage the UI source snapshots used by scripts/swift-test.sh
+        run: |
+          mkdir -p FlowFinder/FlowFinder/Resources/Icons
+          mkdir -p /tmp/ff-src-snapshot
+          cd FlowFinder/FlowFinder
+          while IFS= read -r f
+          do
+            flat="${f//\//__}"
+            cp "$f" "/tmp/ff-src-snapshot/$flat"
+          done < <(find UI -name '*.swift')
+          test -s /tmp/ff-src-snapshot/UI__FileListView.swift
+          test -s /tmp/ff-src-snapshot/UI__SwiftUI__Sidebar__FFSidebarSwiftUIView.swift
+      - name: Build and run targeted XCTest
+        env:
+          FF_TESTING: 1
+        run: |
+          set -o pipefail
+          xcodebuild -project FlowFinder/FlowFinder.xcodeproj -scheme FlowFinderTests -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/DerivedData" -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO -only-testing:FlowFinderTests/FFAppSettingsTests -only-testing:FlowFinderTests/FFBatchRenameE081Tests -only-testing:FlowFinderTests/FFFolderSyncArchiveV081Tests -only-testing:FlowFinderTests/FFQuickOrganizeV081Tests -only-testing:FlowFinderTests/FFSidebarDropStackV081Tests -only-testing:FlowFinderTests/TagSystemTests -only-testing:FlowFinderTests/ThumbnailCachePathTests -only-testing:FlowFinderTests/FFThirdPartyAIKeychainV081Tests -only-testing:FlowFinderTests/FFAuditRegressionTests -only-testing:FlowFinderTests/FFCoreReliabilityTests -only-testing:FlowFinderTests/FFPlan10DockWiringTests/testScopedAdditionsIncludeNewDirectoriesButSkipOppositeAndConflict test 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E 'FF-5000|error:|fatal|failed|Failing|Test Case|Test Suite|Executed |BUILD |TEST |Resolved source packages|Resolving Package Graph|unable to|warning:.*missing'
+      - name: Check scan
+        if: steps.scan.outcome == 'failure'
+        run: exit 1
