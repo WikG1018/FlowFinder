@@ -74,6 +74,7 @@ public enum FFTextFilePolicy {
     }
 
     public static func sizeText(_ byteCount: Int) -> String {
+        if byteCount < 1024 { return "\(max(0, byteCount)) 字节" }
         let mb = Double(byteCount) / (1024 * 1024)
         if mb >= 1 { return String(format: "%.1f MB", mb) }
         let kb = Double(byteCount) / 1024
@@ -103,7 +104,10 @@ public enum FFTextFilePolicy {
         public var noticeText: String? {
             switch self {
             case let .readonlyPreview(_, bytes):
-                return "文件较大（\(FFTextFilePolicy.sizeText(bytes))），已以只读片段打开前 512KB"
+                if !FFTextFilePolicy.exceedsEditableLimit(byteCount: bytes) {
+                    return "编码未确认，仅按 Latin-1 只读预览。请在外部编辑器确认编码并另存 UTF-8 副本。"
+                }
+                return "文件较大（\(FFTextFilePolicy.sizeText(bytes))），前 512 KB 为只读预览，未确认完整编码"
             case .unsupported:
                 return "这种文件暂不支持在卡片中编辑"
             case let .unreadable(reason):
@@ -138,7 +142,10 @@ public enum FFTextFilePolicy {
                 return .readonlyPreview(text: decode(prefix), byteCount: byteCount)
             }
             let data = try Data(contentsOf: url)
-            return .editable(text: decode(data), byteCount: byteCount)
+            guard let text = String(data: data, encoding: .utf8) else {
+                return .readonlyPreview(text: decode(data), byteCount: byteCount)
+            }
+            return .editable(text: text, byteCount: byteCount)
         } catch {
             return .unreadable(reason: error.localizedDescription)
         }

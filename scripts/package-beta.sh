@@ -60,7 +60,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+# App 的最低版本由 Xcode 工程统一提供；Rust 库有独立的工具链设置。
+unset MACOSX_DEPLOYMENT_TARGET
 
 echo ""
 echo "=== FlowFinder Native 测试版打包 ==="
@@ -200,6 +201,32 @@ cp -R "$APP_PATH" "$ZIP_STAGING/${DMG_NAME}.app"
 ( cd "$ZIP_STAGING" && ditto -c -k --sequesterRsrc --keepParent "${DMG_NAME}.app" "$ZIP_PATH" )
 rm -rf "$ZIP_STAGING"
 [ -f "$ZIP_PATH" ] || die "ZIP 生成失败"
+
+# 从最终产物读取运行要求；SDK 版本不能代替最低系统版本。
+(
+    verify_dir="$(mktemp -d)"
+    mkdir "$verify_dir/dmg"
+    finish_check() {
+        if [ "$mounted" = yes ]; then
+            hdiutil detach "$verify_dir/dmg" || return 1
+        fi
+        rmdir "$verify_dir/dmg" || return 1
+        rm -rf "${verify_dir:?}/zip"
+        rmdir "$verify_dir"
+    }
+    mounted=no
+    trap finish_check EXIT
+    ditto -x -k "$ZIP_PATH" "$verify_dir/zip"
+    hdiutil attach -readonly -nobrowse -mountpoint "$verify_dir/dmg" "$DMG_PATH"
+    mounted=yes
+    for kind in dmg zip; do
+        bundle="$verify_dir/$kind/$DMG_NAME.app/Contents"
+        minimum="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$bundle/Info.plist")"
+        arch="$(lipo -archs "$bundle/MacOS/$APP_NAME")"
+        [ "$minimum" = "26.0" ] && [ "$arch" = "arm64" ] || die "$kind 运行要求与下载页不符：$arch / macOS $minimum"
+    done
+    echo "Apple Silicon ($arch) · macOS $minimum 或更高版本" > "$BUILD_DIR/${DMG_NAME}-${LABEL}.requirements.txt"
+)
 
 ( cd "$BUILD_DIR" && shasum -a 256 "${DMG_NAME}-${LABEL}.dmg" "${DMG_NAME}-${LABEL}.zip" \
     > "${DMG_NAME}-${LABEL}.sha256" )

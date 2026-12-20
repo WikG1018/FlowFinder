@@ -623,10 +623,7 @@ extension MainWindowController: PaneTabStripDelegate {
     /// 右半屏却还原样渲染已关闭的卡片（查重卡/设置卡都复现）。
     /// 现在与 closeTab 走同一条收口路径：关标签 → loadActiveTab → 各工具页 detach 同步。
     func closePill(_ id: String) {
-        // **W6-0A.1**：药丸 × 与卡头 × 都走这里 —— 若关的是「本流程打开的预览卡」，
-        // 必须先走统一还原链（切回源目录卡 / 还原 trackStart / 还原单栏态），
-        // 否则关掉预览后界面停在预览卡原来的位置，用户得自己找回原来那张卡。
-        if let uuid = UUID(uuidString: id), closePreviewCardAndRestore(cardID: uuid) { return }
+        // 药丸 ×、卡头 × 与菜单统一进 closeTab，确认前不能消费来源快照。
         // N03：药丸可能属于第三栏，按槽位遍历。
         for slot in [0, 1, 2] {
             guard let store = tabsStore(slot: slot) else { continue }
@@ -680,10 +677,12 @@ extension MainWindowController: PaneTabStripDelegate {
                 //
                 // R1/T1：卡片种类必须按标签的真实内容映射。此前一律塞 `.folder(path)`，
                 // 于是设置卡 / 查重卡的卡头图标与类型全是「文件夹」，卡片流名存实亡。
+                let current = viewModel(slot: slot).state
+                let usesLiveState = tab.content.isFiles && boundTabID(slot: slot) == tab.id && current.path == path
                 cards.append(FFWorkspaceCardModel(id: tab.id,
                                                   kind: Self.cardKind(for: tab, path: path),
                                                   title: tab.title,
-                                                  subtitle: Self.cardSubtitle(for: tab)))
+                                                  subtitle: usesLiveState ? Self.liveCardSubtitle(for: current) : Self.cardSubtitle(for: tab)))
             }
         }
         // T10-A：按用户拖出来的顺序重排卡片（未记录过的卡按原相对次序排在后面）。
@@ -833,14 +832,17 @@ extension MainWindowController: PaneTabStripDelegate {
             case .welcome: return "快速上手"
             }
         }
-        return tab.state.files.isEmpty ? "空" : "\(tab.state.files.count) 项"
+        return tab.state.files.isEmpty ? "" : liveCardSubtitle(for: tab.state)
     }
 
     /// N00：卡头副标题的「活状态」版本 —— 与底坞 `lastItemCount` 同源（都读 PaneViewModel.state）。
     /// 标签快照（`tab.state`）在换绑/加载窗口里会滞后，卡头与底坞就分叉；
     /// 绑定成功那一刻按活状态回填一次即可对齐，后续由 `updatePaneUI` 持续同步。
     static func liveCardSubtitle(for state: PaneState) -> String {
-        state.files.isEmpty ? "空" : "\(state.files.count) 项"
+        if state.isLoading { return "读取中…" }
+        if state.error != nil { return "读取失败，请刷新" }
+        if !state.searchQuery.isEmpty && state.files.isEmpty { return "无匹配结果" }
+        return state.files.isEmpty ? "空" : "\(state.files.count) 项"
     }
 
     /// P1-11：活会话对应的卡头主标题（与 `PaneTabSession.title` 的目录/智能文件夹口径一致）。
@@ -1310,7 +1312,15 @@ extension MainWindowController: PaneTabStripDelegate {
         page.dockBox = dockBox
         page.installDockActions()
         // 每张卡都把「当前文件」显式推给它：同一路径重复调用只刷新胶片条高亮，不重建视图。
-        page.display(path: url.path, files: [url.path])
+        let shared = FFPreviewToolPage.shared
+        let candidates = page.currentFiles.isEmpty ? shared.currentFiles : page.currentFiles
+        let images = candidates.filter { FFPreviewToolPage.isFilmstripImage($0) }
+        if images.contains(url.path) {
+            let selected = page.currentPath.flatMap { images.contains($0) ? $0 : nil } ?? url.path
+            page.display(path: selected, files: images)
+        } else {
+            page.display(path: url.path, files: [url.path])
+        }
         return page.ensureLoaded()
     }
 
@@ -1377,17 +1387,24 @@ extension MainWindowController: PaneTabStripDelegate {
         case .dedupWorkbench(let scope):
             let scopePath = scope.path
             var view = FFDedupCardSwiftUIView()
-            view.onScan = { [weak self] completion in
-                guard let self else { completion([]); return }
-                self.runSwiftUIDedupScan(scope: scopePath, completion: completion)
-            }
-            // P1-15：空态「选择文件夹并开始扫描」主按钮 —— 扫描用户刚选的目录，复用同一出口。
+            view.initialScope = scopePath
             view.onScanPath = { [weak self] path, completion in
-                guard let self else { completion([]); return }
+                guard let self else { completion([], "窗口已关闭"); return }
                 self.runSwiftUIDedupScan(scope: path, completion: completion)
             }
-            view.onTrash = { paths in
-                _ = FFDuplicateScanToolPage.shared.trashMarkedCopies(paths)
+            view.onTrash = { [weak self] paths in
+                guard let self else { return ([], ["窗口已关闭"]) }
+                let batch = FFDedupTrashBatch.run(paths)
+                if !batch.moves.isEmpty {
+                    self.ffUndoManager.registerUndo(withTarget: self) { _ in
+                        let failures = batch.restore()
+                        if !failures.isEmpty {
+                            FFGlassDialogHost.presentAlert(title: "部分文件未能还原", message: failures.joined(separator: "\n"))
+                        }
+                    }
+                    self.ffUndoManager.setActionName("移入废纸篓")
+                }
+                return (batch.removed, batch.failures)
             }
             // B17（Plan 08 · M4 · P0）：接线副本右侧的「眼睛」预览钮。
             // 旧实现这个回调从未被赋值（永远是 nil），按钮点下去毫无反应 —— 空壳。
@@ -1460,7 +1477,7 @@ extension MainWindowController: PaneTabStripDelegate {
             }
             // 身份取自形参 `model.id`（= 标签/卡片 id），与其余 4 类特化卡完全一致。
             view.dockBox = windowDockBox(for: model.id)
-            card.mountSwiftUIContent(view, tagID: "swiftui:search")
+            card.mountSwiftUIContent(view, tagID: "swiftui:search:\(model.id):\(query.utf8.count):\(query):\(scopePath ?? "")")
             return true
         case .tagManager, .taskCenter, .welcome:
             // P01（2026-12-03 真机缺陷「卡头写标签管理、正文是插件中心」）：
@@ -1581,10 +1598,10 @@ extension MainWindowController: PaneTabStripDelegate {
     }
 
     /// SwiftUI 查重卡的扫描出口：走与 AppKit 卡完全相同的 BLAKE3 后端与映射规则。
-    private func runSwiftUIDedupScan(scope: String, completion: @escaping ([FFDedupGroupModel]) -> Void) {
+    private func runSwiftUIDedupScan(scope: String, completion: @escaping ([FFDedupGroupModel], String?) -> Void) {
         guard let root = Self.dedupScanRoot(scope) else {
             FFDebug.log("[DEDUP] 拒绝扫描非法 scope=\(scope)")
-            DispatchQueue.main.async { completion([]) }
+            DispatchQueue.main.async { completion([], "选定目录不可用，请重新选择") }
             return
         }
         FFDebug.log("[DEDUP] runSwiftUIDedupScan scope=\(root)")
@@ -1597,7 +1614,7 @@ extension MainWindowController: PaneTabStripDelegate {
                     FFDedupCopyModel(id: group.id + "#" + String(index),
                                      path: file.path,
                                      modifiedText: FFDuplicateScanToolPage.dateText(file.modified),
-                                     isKept: index == 0)
+                                     isKept: index == 0, modified: file.modified)
                 }
                 let firstName = group.files.first.map { ($0.path as NSString).lastPathComponent } ?? ""
                 // S07：与 FFDupDuplicateScanToolPage 同口径 —— 组标题只放真实文件名。
@@ -1607,9 +1624,9 @@ extension MainWindowController: PaneTabStripDelegate {
                                                    sizeBytes: Int64(group.size),
                                                    copies: copies))
             },
-            completion: { _ in
-                FFDebug.log("[DEDUP] scan completed groups=\(collected.count)")
-                DispatchQueue.main.async { completion(collected) }
+            completion: { error in
+                let snapshot = collected
+                DispatchQueue.main.async { completion(snapshot, error?.localizedDescription) }
             }
         )
     }
@@ -2299,7 +2316,10 @@ extension MainWindowController: PaneTabStripDelegate {
         // 而且它写的是「活动槽位的 VM」，同侧双卡时可能改到另一张卡的会话上。
         let targetDirectory = item.isDirectory ? item.path : item.parentDirectory
         let selection = item.isDirectory ? nil : item.path
+        locateSearchResult(in: targetDirectory, selecting: selection)
+    }
 
+    func locateSearchResult(in targetDirectory: String, selecting selection: String?) {
         // ① 已有目录卡停在这个目录 → 直接聚焦它（同侧/另一侧、可见/不可见都算）。
         if focusFolderCard(path: targetDirectory) {
             let slot = activePaneSlot
@@ -2553,12 +2573,42 @@ extension MainWindowController: PaneTabStripDelegate {
     nonisolated(unsafe) static var suppressExitConfirmationForTesting = false
 
     /// N03：槽位版关闭标签（第三栏也走同一条收口路径）。
+    func previewEditor(for cardID: UUID) -> FFTextEditorCardView? {
+        guard let tab = tabSession(for: cardID), tab.content.isPreview else { return nil }
+        if let page = Self.previewPages[cardID] { return page.editorCard }
+        // 旧单页宿主只允许匹配本标签的文件，不能借用别张卡的编辑器。
+        let shared = FFPreviewToolPage.shared
+        return shared.currentPath == tab.state.path ? shared.editorCard : nil
+    }
+
     func closeTab(slot: Int, index: Int) {
-        guard let store = tabsStore(slot: slot) else { return }
-        // **W6-0A.1**：菜单 / ⌘W 也走这里 —— 预览卡关闭时统一还原。
-        if store.tabs.indices.contains(index),
-           closePreviewCardAndRestore(cardID: store.tabs[index].id) { return }
-        guard store.tabs.indices.contains(index) else { return }
+        guard let store = tabsStore(slot: slot), store.tabs.indices.contains(index) else { return }
+        let tab = store.tabs[index]
+        if tab.content.isPreview, let editor = previewEditor(for: tab.id), editor.hasUnsavedChanges {
+            // 后台卡可能不在视口内，确认框要在窗口中可见。弹窗期间允许卡片重排。
+            let id = tab.id
+            editor.confirmCloseIfNeeded(scope: .window) { [weak self, weak editor] in
+                guard let self, let editor, self.previewEditor(for: id) === editor,
+                      let location = self.locateCardSlot(id) else { return }
+                self.finishClosingTab(slot: location.slot, index: location.index)
+            }
+            return
+        }
+        finishClosingTab(slot: slot, index: index)
+    }
+
+    private func finishClosingTab(slot: Int, index: Int) {
+        guard let store = tabsStore(slot: slot), store.tabs.indices.contains(index) else { return }
+        let tab = store.tabs[index]
+        defer {
+            if tab.content.isPreview, tabSession(for: tab.id) == nil {
+                Self.releasePreviewPage(for: tab.id)
+                if FFPreviewToolPage.shared.currentPath == tab.state.path {
+                    FFPreviewToolPage.shared.closeAndDetach()
+                }
+            }
+        }
+        if tab.content.isPreview, closePreviewCardAndRestore(cardID: tab.id) { return }
         // 02-A 4A：多栏单槽的最后一张不等于全轨最后一张；跨槽统计后只做同槽/单栏收拢。
         if totalLiveCardCount <= 1 {
             requestExitAfterClosingLastCard()
@@ -3082,13 +3132,8 @@ extension MainWindowController: PaneTabStripDelegate {
             key.performClose(sender)
             return
         }
-        guard let store = tabsStore(for: activePane), store.canClose else { return }
-        // 02-A 4A：与关闭按钮/药丸×走同一条全轨真卡计数与末卡确认链。
-        if totalLiveCardCount <= 1 {
-            requestExitAfterClosingLastCard()
-            return
-        }
         let slot = activePaneSlot
+        guard let store = tabsStore(slot: slot), store.canClose else { return }
         closeTab(slot: slot, index: store.activeIndex)
     }
 

@@ -82,6 +82,8 @@ struct FFTaskCenterCardSwiftUIView: View {
 
     @State private var stage: Stage = .all
     @State private var expandedRowID: String?
+    @State private var cancelling: Set<String> = []
+    @State private var cancelErrors: Set<String> = []
     @ObservedObject private var service = FFTaskService.shared
     @ObservedObject private var scheduler = TaskSchedulerManager.shared
     @StateObject private var locationAvailability = FFTaskLocationAvailabilityModel()
@@ -152,9 +154,8 @@ struct FFTaskCenterCardSwiftUIView: View {
             }
             .buttonStyle(.plain)
             .glassEffect(FFGlassTone.interactive(), in: Capsule(style: .continuous))
-            .disabled(historyRows.isEmpty)
-            .opacity(historyRows.isEmpty ? 0.45 : 1)
-            .help("清除已完成与已取消的历史记录（进行中的保留）")
+            .disabled(!allRows.contains { !$0.isActive && !$0.isFailed })
+            .help("清除全部已完成与已取消的记录，保留失败记录")
             .accessibilityIdentifier("taskCenter.action.clear")
         }
         .padding(.horizontal, 14)
@@ -227,7 +228,14 @@ struct FFTaskCenterCardSwiftUIView: View {
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .fixedSize()
-                    actionButton("stop.circle", tooltip: "取消任务") { cancel(row) }
+                    if cancelling.contains(row.id) {
+                        Text("正在取消…").font(.caption)
+                    } else if canCancel(row) {
+                        if cancelErrors.contains(row.id) { Text("取消失败，请重试").font(.caption) }
+                        actionButton("stop.circle", tooltip: "取消任务") { cancel(row) }
+                    } else {
+                        Text("不可中断").font(.caption).foregroundStyle(.secondary)
+                    }
                 } else {
                     if let path = row.locationPath, locationAvailability.contains(path) {
                         actionButton("scope", tooltip: "定位到该任务的对象") { onReveal?(path) }
@@ -321,9 +329,10 @@ struct FFTaskCenterCardSwiftUIView: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 56, height: 56)
                 .background(Circle().fill(Color.primary.opacity(0.045)))
-            Text("暂无后台任务")
+            Text(allRows.isEmpty ? "暂无后台任务" : "当前筛选无匹配任务")
                 .font(.system(size: 13, weight: .semibold))
-            Text("复制、移动、查重或同步任务会在此实时显示")
+            if !allRows.isEmpty { Button("查看全部任务") { stage = .all } }
+            Text(allRows.isEmpty ? "复制、移动、查重或同步任务会在此实时显示" : "可以切换到其他分类")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
         }
@@ -393,13 +402,24 @@ struct FFTaskCenterCardSwiftUIView: View {
 
     // MARK: - 动作
 
-    private func cancel(_ row: Row) {
+    private func canCancel(_ row: Row) -> Bool {
         switch row.origin {
-        case .app(let task):
-            guard FFTaskService.shared.canCancel(task.id) else { return }
-            FFTaskService.shared.cancel(task.id)
-        case .system(let info):
-            TaskSchedulerManager.shared.cancelTask(taskId: info.id)
+        case .app(let task): return service.canCancel(task.id)
+        case .system(let info): return scheduler.allTasks.contains { $0.id == info.id && $0.isActive }
+        }
+    }
+
+    private func cancel(_ row: Row) {
+        guard canCancel(row), cancelling.insert(row.id).inserted else { return }
+        cancelErrors.remove(row.id)
+        DispatchQueue.main.async {
+            defer { cancelling.remove(row.id) }
+            guard canCancel(row) else { return }
+            switch row.origin {
+            case .app(let task): service.cancel(task.id)
+            case .system(let info):
+                if !scheduler.cancelTask(taskId: info.id) { cancelErrors.insert(row.id) }
+            }
         }
     }
 

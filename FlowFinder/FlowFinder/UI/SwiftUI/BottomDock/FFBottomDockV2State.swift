@@ -332,6 +332,31 @@ struct FFDockAIRule: Identifiable, Equatable {
 
 // MARK: - 回调出口
 
+/// 与某一帧底坞一起捕获。不能在动作回调里重新从活动目录推断目标。
+struct FFSearchDockTarget: Equatable {
+    let cardID: UUID
+    let path: String
+
+    init?(cardID: UUID?, payload: FFDockPayload) {
+        guard let cardID, payload.selectedFiles.count == 1,
+              let path = payload.selectedFiles.first?.path, path.hasPrefix("/") else { return nil }
+        self.cardID = cardID
+        self.path = path
+    }
+
+    @MainActor
+    func resolve(focus: UUID?, model: FFBottomDockViewModel, box: FFDockPayloadBox?) -> String? {
+        guard focus == cardID, model.capability == .search, model.searchTarget == self,
+              let box, box.payload.selectedFiles.map(\.path) == [path],
+              box.searchSelectedPath?() == path, FileManager.default.fileExists(atPath: path) else { return nil }
+        return path
+    }
+}
+
+enum FFSearchDockAction {
+    case expand, preview, locate, file(FFBottomDockAction)
+}
+
 /// 底坞的全部业务出口。视图只发事件，业务由窗口级宿主（MainWindowController）决定。
 ///
 /// **必须是引用类型（class）**：`NSHostingView(rootView:)` 在 init 时会把当刻的闭包
@@ -347,6 +372,22 @@ final class FFBottomDockV2Callbacks {
     var collapse: () -> Void = {}
     /// 动作圆钮（复制 / 剪切 / 移动到 / 删除 / 分享 / 重命名）。
     var action: (FFBottomDockAction) -> Void = { _ in }
+    var searchAction: (FFSearchDockTarget, FFSearchDockAction) -> Void = { _, _ in }
+    var locateResult: () -> Void = {}
+
+    /// 搜索按钮捕获渲染时的卡和路径；即使焦点随后移回目录，旧回调也不会变成目录操作。
+    func forSelection(in model: FFBottomDockViewModel) -> FFBottomDockV2Callbacks {
+        guard model.capability == .search else { return self }
+        let scoped = FFBottomDockV2Callbacks()
+        guard let target = model.searchTarget else { return scoped }
+        scoped.expand = { [searchAction] in searchAction(target, .expand) }
+        scoped.locateResult = { [searchAction] in searchAction(target, .locate) }
+        scoped.openPreviewCard = { [searchAction] _, _ in searchAction(target, .preview) }
+        scoped.action = { [searchAction] action in searchAction(target, .file(action)) }
+        scoped.collapse = collapse
+        scoped.thumbEdgeChange = thumbEdgeChange
+        return scoped
+    }
     /// 打开 AI 命令条 / 关闭。
     var openAI: () -> Void = {}
     var closeAI: () -> Void = {}

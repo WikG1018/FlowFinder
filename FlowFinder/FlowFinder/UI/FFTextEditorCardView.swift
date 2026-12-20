@@ -309,6 +309,7 @@ final class FFTextEditorCardView: NSView, WKNavigationDelegate, STTextViewDelega
         stTextView.showsLineNumbers = true
         stTextView.highlightSelectedLine = true
         stTextView.gutterView?.drawSeparator = true
+        refreshGutterContrast()
         stTextView.delegate = self
         stTextView.textContainer.lineFragmentPadding = 4
         editorScroll.hasVerticalScroller = true
@@ -347,7 +348,7 @@ final class FFTextEditorCardView: NSView, WKNavigationDelegate, STTextViewDelega
         infoBar.layer?.ff_applyContinuousCorner(11)
         infoBar.translatesAutoresizingMaskIntoConstraints = false
         infoLabel.font = FFDesign.Text.xs
-        infoLabel.textColor = .tertiaryLabelColor
+        infoLabel.textColor = .labelColor
         infoLabel.lineBreakMode = .byTruncatingTail
         infoLabel.translatesAutoresizingMaskIntoConstraints = false
         infoBar.addSubview(infoLabel)
@@ -709,8 +710,15 @@ final class FFTextEditorCardView: NSView, WKNavigationDelegate, STTextViewDelega
     ///
     /// B12（Plan 08 · M4）：同一次回调里也重刷工具条胶囊与底部信息条 —— 两者都是
     /// 按「当时的 effectiveAppearance」解析出的 CGColor，不重刷会在深色下留浅底。
+    private func refreshGutterContrast() {
+        stTextView.gutterView?.textColor = NSColor.labelColor.withAlphaComponent(0.86)
+        stTextView.gutterView?.selectedLineTextColor = .labelColor
+        stTextView.gutterView?.needsDisplay = true
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        refreshGutterContrast()
         // 底色是按外观解析后写进 layer 的死值，切主题必须重刷。
         layer?.backgroundColor = ffLayerColor(FFDesign.operationAreaBackground, in: effectiveAppearance)
         previewToggle.selectedSegmentBezelColor = FFAccent.current
@@ -840,6 +848,7 @@ final class FFTextEditorCardView: NSView, WKNavigationDelegate, STTextViewDelega
         let embedded = FFCardSurfaceContext.isInsideCard(self)
         nameLabel.isHidden = embedded
         closeButton.isHidden = embedded
+        openExternallyButton.isHidden = embedded
         // R07：两个按钮的显隐同样改变动作组并集，胶囊层必须重算一次。
         invalidateToolbarCapsule()
     }
@@ -1089,9 +1098,23 @@ final class FFTextEditorCardView: NSView, WKNavigationDelegate, STTextViewDelega
 
     private func requestClose() {
         guard let onRequestClose else { return }
+        let scope: FFGlassDialogScope
+        if let wc = window?.windowController as? MainWindowController,
+           let cardID = wc.cardDeck.focusedCardIDForQA {
+            scope = .card(cardID)
+        } else {
+            scope = .window
+        }
+        confirmCloseIfNeeded(scope: scope, onClose: onRequestClose)
+    }
+
+    private var closeConfirmationPending = false
+
+    func confirmCloseIfNeeded(scope: FFGlassDialogScope, onClose: @escaping () -> Void) {
+        guard !closeConfirmationPending else { return }
         // 有未保存修改时先确认，避免一键关掉丢掉正文。
         guard isDirty else {
-            onRequestClose()
+            onClose()
             return
         }
         // Wave 4A · W4A-3.1：卡片级 L1 三钮确认。
@@ -1101,27 +1124,24 @@ final class FFTextEditorCardView: NSView, WKNavigationDelegate, STTextViewDelega
         // 现在三钮顺序按「保存并关闭 / 直接关闭 / 取消」，主操作是保存。
         var model = FFGlassDialogModel(
             title: "还有未保存的修改",
-            message: "关闭后这些修改会丢失。",
+            message: "关闭后会丢失「\(url?.lastPathComponent ?? "当前文件")」的未保存修改。",
             iconSymbol: "exclamationmark.triangle.fill")
         model.buttons = [
             .primary("保存并关闭") { },
             .destructive("直接关闭") { },
             .cancel { },
         ]
-        let scope: FFGlassDialogScope = {
-            if let wc = window?.windowController as? MainWindowController,
-               let cardID = wc.cardDeck.focusedCardIDForQA {
-                return .card(cardID)
-            }
-            return .window
-        }()
+        let target = url
+        closeConfirmationPending = true
         FFGlassDialogHost.present(model, scope: scope) { [weak self] index in
             guard let self else { return }
+            self.closeConfirmationPending = false
+            guard self.url == target else { return }
             switch index {
             case 0:
-                self.saveAsync(onSaved: onRequestClose)
+                self.saveAsync(onSaved: onClose)
             case 1:
-                onRequestClose()
+                onClose()
             default:
                 // 取消：什么都不做，编辑内容原样保留。
                 break
@@ -1132,24 +1152,27 @@ final class FFTextEditorCardView: NSView, WKNavigationDelegate, STTextViewDelega
     /// 底部信息条：编码 / 行数 / 大小。三个值都从当前真实内容算，不做缓存。
     func refreshInfoBar() {
         let text = stTextView.text ?? ""
-        let lines = text.isEmpty ? 0 : text.components(separatedBy: "\n").count
-        var parts = ["UTF-8", "\(lines) 行"]
-        if let result = loadResult {
-            let bytes: Int?
-            switch result {
-            case let .editable(_, byteCount): bytes = byteCount
-            case let .readonlyPreview(_, byteCount): bytes = byteCount
-            case .unsupported, .unreadable: bytes = nil
-            }
-            if let bytes {
-                parts.append(FFTextFilePolicy.sizeText(bytes))
-            }
+        let lines = text.isEmpty ? 0 : 1 + text.utf8.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }
+        var parts = [isReadonly ? "编码未确认" : "UTF-8", "\(lines) 行"]
+        if case let .readonlyPreview(_, bytes)? = loadResult {
+            parts[1] = "预览 \(lines) 行"
+            parts.append("原文件 " + FFTextFilePolicy.sizeText(bytes))
+        } else if !isReadonly {
+            parts.append("正文 \(text.utf8.count) 字节")
         }
         if isReadonly { parts.append("只读") }
         infoLabel.stringValue = parts.joined(separator: " · ")
     }
 
+    private var pendingInfoRefresh: DispatchWorkItem?
     private func setDirty(_ dirty: Bool) {
+        pendingInfoRefresh?.cancel()
+        if dirty && isDirty {
+            let update = DispatchWorkItem { [weak self] in self?.refreshInfoBar() }
+            pendingInfoRefresh = update
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: update)
+            return
+        }
         guard isDirty != dirty else { return }
         isDirty = dirty
         dirtyDot.isHidden = !dirty

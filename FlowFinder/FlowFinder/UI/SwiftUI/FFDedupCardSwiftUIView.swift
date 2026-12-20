@@ -10,18 +10,51 @@ import AppKit
 ///
 /// 用户硬诉求是「必须能实时预览重复文件」：旧实现只有一串等宽路径，删之前根本看不清
 /// 两组文件到底是不是同一张图。现在左列是带缩略图的重复组，右侧是常驻大预览舞台。
+struct FFDedupTrashBatch {
+    var moves: [(original: URL, trash: URL)] = []
+    var removed: Set<String> = []
+    var failures: [String] = []
+
+    static func run(_ paths: [String], move: (URL) throws -> URL? = { source in
+        var destination: NSURL?
+        try FileManager.default.trashItem(at: source, resultingItemURL: &destination)
+        return destination as URL?
+    }) -> Self {
+        var batch = Self()
+        for path in paths {
+            let source = URL(fileURLWithPath: path)
+            do {
+                let trash = try move(source)
+                batch.removed.insert(path)
+                if let trash { batch.moves.append((source, trash)) }
+                else { batch.failures.append("\(path)：已移入废纸篓，请手动还原") }
+            } catch { batch.failures.append("\(path)：\(error.localizedDescription)") }
+        }
+        return batch
+    }
+
+    func restore() -> [String] {
+        moves.compactMap { item in
+            do {
+                try FileManager.default.moveItem(at: item.trash, to: item.original)
+                return nil
+            } catch { return "\(item.original.path)：\(error.localizedDescription)" }
+        }
+    }
+}
+
 struct FFDedupCardSwiftUIView: View {
 
     /// Plan 10C · T1：强调色响应式真源（切换主题色 1 帧内同步重算）。
     @ObservedObject private var accentStore = FFAccentStore.shared
 
     /// 宿主注入：扫一次并回调分组（真机走 BLAKE3 后端，测试可注入假数据）。
-    var onScan: ((@escaping ([FFDedupGroupModel]) -> Void) -> Void)?
-    /// P1-15：空态主按钮「选择文件夹并开始扫描」的扫描出口 —— 传入用户刚选的目录路径。
-    /// 宿主未注入时按钮回退到当前 scope 的 `onScan`。
-    var onScanPath: ((String, @escaping ([FFDedupGroupModel]) -> Void) -> Void)?
-    /// 宿主注入：把待清理路径真移入废纸篓（必须走 FileManager.trashItem + 撤销栈）。
-    var onTrash: (([String]) -> Void)?
+    var initialScope = ""
+    var onScanPath: ((String, @escaping ([FFDedupGroupModel], String?) -> Void) -> Void)?
+    var onTrash: (([String]) -> (Set<String>, [String]))?
+    @State private var scanRoot: String?
+    @State private var scanError: String?
+    @State private var scanID = UUID()
     /// R08a：空格大预览出口（宿主转发到 QuickLook 预览卡；nil 时按钮仍可点但无副作用）。
     var onQuickLook: ((String) -> Void)?
     /// Wave 1：窗口级底坞的单向载荷通道（由卡片宿主注入，卡片只写不读）。
@@ -56,7 +89,7 @@ struct FFDedupCardSwiftUIView: View {
         var out = FFDockPayload()
         out.markedCount = model.markedForTrashPaths.count
         out.reclaimableText = FFDedupCardModel.byteText(model.reclaimBytes)
-        out.canTrashMarked = model.canTrashMarked
+        out.canTrashMarked = !isScanning && model.canTrashMarked
         return out
     }
 
@@ -65,7 +98,7 @@ struct FFDedupCardSwiftUIView: View {
     /// 旧实现每次 SwiftUI `body` 求值都新建一个 `FFDedupCardModel` 并立刻 `apply(strategy:)`，
     /// 于是用户手动点某条副本的「保留 / 删除」在下一帧就被策略覆盖回去 —— 真机上表现为
     /// 「点了没反应」（其实点了、立刻又被抹掉）。
-    /// 现在策略只在**扫描完成**与**用户主动切换策略胶囊**两处应用（见 rescan / reapply）。
+    /// 现在策略只在扫描完成与用户确认切换策略时写回。
     private var model: FFDedupCardModel { FFDedupCardModel(groups: groups) }
 
     /// Wave 2 · W2-A3：把底坞「移入废纸篓」接到**卡片自己**的清理逻辑上。
@@ -76,9 +109,29 @@ struct FFDedupCardSwiftUIView: View {
     private func installDockActions() {
         guard let dockBox else { return }
         dockBox.onTrashMarked = { [self] in
+            guard !isScanning else { return }
             let paths = model.markedForTrashPaths
-            guard !paths.isEmpty else { return }
-            onTrash?(paths)
+            guard !paths.isEmpty, let onTrash else { return }
+            let snapshot = groups
+            let kept = groups.flatMap(\.copies).filter(\.isKept).map(\.path)
+            FFGlassDialogHost.presentConfirm(
+                title: "将 \(paths.count) 份副本移入废纸篓？",
+                message: "保留：\n" + kept.joined(separator: "\n") + "\n可用 ⌘Z 还原，系统未返回位置时需从废纸篓手动还原。",
+                confirmTitle: "移入废纸篓", isDestructive: true
+            ) { confirmed in
+                guard confirmed, snapshot == groups, !isScanning else { return }
+                guard kept.allSatisfy({ FileManager.default.fileExists(atPath: $0) }) else {
+                    rejection = "保留项已变化，请重新扫描"
+                    return
+                }
+                let (removed, issues) = onTrash(paths)
+                groups = groups.compactMap { group in
+                    var remaining = group
+                    remaining.copies.removeAll { removed.contains($0.path) }
+                    return remaining.copies.count > 1 ? remaining : nil
+                }
+                rejection = (["已移入废纸篓 \(removed.count) 项"] + issues).joined(separator: "\n")
+            }
         }
     }
 
@@ -94,6 +147,9 @@ struct FFDedupCardSwiftUIView: View {
             let wide = geo.size.width >= Self.twoColumnMinWidth
             VStack(alignment: .leading, spacing: 0) {
                 toolbar
+                if let rejection {
+                    ScrollView { Text(rejection).textSelection(.enabled).font(.caption) }.frame(maxHeight: 60)
+                }
                 if groups.isEmpty {
                     emptyState
                 } else if wide {
@@ -131,6 +187,11 @@ struct FFDedupCardSwiftUIView: View {
     private var toolbar: some View {
         // Q01（2026-12-03）：卡头已是 42pt 单行并显示「重复文件扫描」，正文不再重复页头。
         VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(scanRoot ?? initialScope).lineLimit(1).truncationMode(.middle).help(scanRoot ?? initialScope)
+                Spacer()
+                Button("更换目录", action: chooseFolderAndScan).disabled(isScanning)
+            }
             HStack(spacing: 8) {
                 // L02（Plan 09 · M2）：三枚统计磁贴升级为与设置/插件中心同源的
                 // 通透玻璃子卡（`FFCardGlassSubcard`），不再各自铺一层 `.regularMaterial` ——
@@ -144,8 +205,8 @@ struct FFDedupCardSwiftUIView: View {
             HStack(spacing: 10) {
                 FFCardGlassSegmentedControl(items: FFDedupStrategy.allCases,
                                             title: { $0.title },
-                                            selection: $strategy)
-                    .onChange(of: strategy) { _, _ in reapply() }
+                                            selection: Binding(get: { strategy }, set: changeStrategy))
+                    .disabled(isScanning)
                 if isScanning { ProgressView().controlSize(.small) }
                 Spacer(minLength: 8)
                 Button {
@@ -162,6 +223,7 @@ struct FFDedupCardSwiftUIView: View {
                 .buttonStyle(.plain)
                 .glassEffect(FFGlassTone.interactive(), in: Capsule(style: .continuous))
                 .help("重新扫描一遍重复文件")
+                .disabled(isScanning)
             }
         }
         .padding(.horizontal, 14)
@@ -479,13 +541,13 @@ struct FFDedupCardSwiftUIView: View {
             Image(systemName: "doc.on.doc")
                 .font(.system(size: 30, weight: .light))
                 .foregroundStyle(.secondary)
-            Text("还没有扫描结果")
+            Text(isScanning ? "正在扫描…" : scanError != nil ? "扫描失败" : scanRoot == nil ? "尚未扫描" : "未发现重复文件")
                 .font(.system(size: 13, weight: .semibold))
             // H06：去掉「BLAKE3 内容哈希分组」这类实现黑话，改成用户能读懂的一句话。
-            Text("点下方按钮选择文件夹开始查重；每组都会至少保留一份，不会一次删光。")
+            Text(scanError ?? "每组至少保留一份。可更换目录或点重扫。")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
-            // P1-15：清晰的空态主操作 —— 不再只靠右上角小「重扫」钮。
+            if scanError != nil { Button("重试", action: rescan) }
             Button(action: chooseFolderAndScan) {
                 HStack(spacing: 6) {
                     Image(systemName: "folder")
@@ -512,34 +574,56 @@ struct FFDedupCardSwiftUIView: View {
     }
 
     private func toggle(groupID: String, copyID: String) {
+        guard !isScanning else { return }
+        rejection = Self.toggleCopy(in: &groups, groupID: groupID, copyID: copyID)
+    }
+
+    /// 单次点击只编辑当前选择。重新应用策略会把其他组手工保留的副本重新标为待删除。
+    static func toggleCopy(in groups: inout [FFDedupGroupModel], groupID: String, copyID: String) -> String? {
         let m = FFDedupCardModel(groups: groups)
-        m.apply(strategy: strategy)
-        if m.toggleCopy(groupID: groupID, copyID: copyID) {
-            groups = m.groups
-            rejection = nil
-        } else {
-            rejection = m.lastRejection
+        guard m.toggleCopy(groupID: groupID, copyID: copyID) else { return m.lastRejection }
+        groups = m.groups
+        return nil
+    }
+
+    /// 仅在用户请求重置结果时判断是否有手工修改，普通勾选不重算策略。
+    static func confirmReset(groups: [FFDedupGroupModel], strategy: FFDedupStrategy,
+                             action: String, perform: @escaping () -> Void) {
+        let defaults = FFDedupCardModel(groups: groups)
+        defaults.apply(strategy: strategy)
+        guard defaults.groups != groups else { perform(); return }
+        FFGlassDialogHost.presentConfirm(
+            title: "\(action)会重置手动选择",
+            message: "所有组将按策略重新选择保留项，手动保留的文件可能重新列入待清理。此操作不会直接删除文件。",
+            confirmTitle: action
+        ) { confirmed in
+            if confirmed { perform() }
         }
     }
 
-    private func reapply() {
-        let m = FFDedupCardModel(groups: groups)
-        m.apply(strategy: strategy)
-        groups = m.groups
+    private func changeStrategy(_ next: FFDedupStrategy) {
+        guard next != strategy, !isScanning else { return }
+        Self.confirmReset(groups: groups, strategy: strategy, action: "切换策略") {
+            let updated = model
+            updated.apply(strategy: next)
+            groups = updated.groups
+            strategy = next
+            rejection = nil
+        }
     }
 
     /// R09 收口轮：首帧自动扫一次（`didAutoScan` 守卫，重扫按钮不受影响）。
     ///
     /// 没有 `onScan`（单元测试里的裸视图 / 预览）时直接返回，不留下半截扫描态。
     private func autoScanIfNeeded() {
-        guard Self.autoScanOnAppear, !didAutoScan, onScan != nil else { return }
+        guard Self.autoScanOnAppear, !didAutoScan, onScanPath != nil else { return }
         didAutoScan = true
         rescan()
     }
 
     /// P1-15：空态主按钮 —— 弹目录选择器，选定后按该目录扫描（取消则什么都不做）。
     private func chooseFolderAndScan() {
-        guard onScanPath != nil || onScan != nil else { return }
+        guard !isScanning, onScanPath != nil else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -547,39 +631,39 @@ struct FFDedupCardSwiftUIView: View {
         panel.prompt = "开始扫描"
         panel.message = "选择要查重的文件夹"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        startScan(path: url.path)
+        Self.confirmReset(groups: groups, strategy: strategy, action: "更换目录") {
+            startScan(path: url.path)
+        }
     }
 
     /// 统一扫描入口：path == nil 用宿主绑定的当前 scope（重扫 / 首次自动扫描）；
     /// path != nil 用空态主按钮选择的新目录。
     private func startScan(path: String? = nil) {
-        FFDebug.log("[DEDUP] startScan path=\(path ?? "current") onScan=\(onScan != nil) onScanPath=\(onScanPath != nil)")
-        let runner: ((@escaping ([FFDedupGroupModel]) -> Void) -> Void)?
-        if let path, let onScanPath {
-            runner = { completion in onScanPath(path, completion) }
-        } else {
-            runner = onScan
-        }
-        guard let runner else {
-            // 无扫描出口（裸视图/预览）时绝不残留「正在扫描」态。
-            isScanning = false
-            return
-        }
+        guard !isScanning, let onScanPath else { return }
+        let root = path ?? scanRoot ?? initialScope
+        let id = UUID()
+        scanID = id
+        scanRoot = root
+        groups = []
+        rejection = nil
+        scanError = nil
         isScanning = true
-        runner { scanned in
-            // 扫描完成必须可靠收尾：统一回主线程更新分组并熄灭加载态。
-            let applyResult = { [self] in
-                let m = FFDedupCardModel(groups: scanned)
-                m.apply(strategy: self.strategy)
-                self.groups = m.groups
-                self.isScanning = false
-            }
-            if Thread.isMainThread { applyResult() } else { DispatchQueue.main.async(execute: applyResult) }
+        onScanPath(root) { scanned, error in
+            guard scanID == id, isScanning else { return }
+            isScanning = false
+            scanError = error
+            guard error == nil else { return }
+            let m = FFDedupCardModel(groups: scanned)
+            m.apply(strategy: strategy)
+            groups = m.groups
         }
     }
 
     private func rescan() {
-        startScan()
+        guard !isScanning else { return }
+        Self.confirmReset(groups: groups, strategy: strategy, action: "重新扫描") {
+            startScan()
+        }
     }
 }
 

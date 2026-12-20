@@ -109,7 +109,7 @@ final class FFPreviewToolPage {
     private let container = NSView()
     private var previewView: QLPreviewView?
     /// v0.8.1 Task 4.4：文本类文件在预览页里改用可编辑卡片（HTML/JSON/MD/TXT）。
-    private var editorCard: FFTextEditorCardView?
+    private(set) var editorCard: FFTextEditorCardView?
     private var filmstrip: FFPreviewFilmstripView?
     private let emptyLabel = NSTextField(labelWithString: "没有可预览的文件")
 
@@ -192,6 +192,7 @@ final class FFPreviewToolPage {
 
     /// 显隐唯一入口（`display` 打开内容时置真，空态 / 关闭编辑器卡片时置假）。
     private func setQuickActionsVisible(_ visible: Bool) {
+        quickOpenButton.isHidden = dockBox != nil
         guard quickActionsBar.isHidden == visible else { return }
         quickActionsBar.isHidden = !visible
         guard visible else { return }

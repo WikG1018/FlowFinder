@@ -412,7 +412,7 @@
     .stage-viewport img {
       display: block;
       width: 100%;
-      height: auto;
+      height: 100%;
       object-fit: contain;
       transition: opacity 220ms ease, transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
     }
@@ -807,7 +807,8 @@
       justify-content: center;
       padding: 24px;
     }
-    .lightbox.open { display: flex; }
+    .lightbox[open] { display: flex; }
+    dialog.lightbox { width: 100%; height: 100%; max-width: none; max-height: none; border: 0; margin: 0; }
     .lightbox-inner {
       position: relative;
       max-width: min(1280px, 94vw);
@@ -842,6 +843,30 @@
       cursor: pointer;
     }
     .lightbox-close:hover { background: rgba(255, 255, 255, 0.20); }
+    .showcase-wrap { scroll-margin-top: 84px; }
+    .stage-viewport { aspect-ratio: 16 / 10; }
+    .stage-viewport[disabled] { cursor: wait; }
+    .stage-viewport[disabled] img, .stage-viewport[disabled] .zoom-hint { visibility: hidden; }
+    .stage-caption { min-height: 5em; }
+    .stage-status { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text); }
+    .stage-status:empty { display: none; }
+    .lightbox-inner { width: 100%; max-height: 100%; }
+    .lightbox-inner img { min-height: 0; width: 100%; object-fit: contain; }
+    .lightbox-bar { flex-shrink: 0; }
+    .lightbox-bar a, .lightbox-close { white-space: nowrap; }
+    .lightbox-bar a { text-decoration: underline; }
+    .copy-feedback { color: #f8fafc; padding: 6px 14px; font-size: 14px; }
+    .copy-feedback:empty { display: none; }
+    @media (max-width: 600px) {
+      .lightbox { padding: 10px; }
+      .lightbox-bar { flex-wrap: wrap; }
+      #lightbox-caption { width: 100%; }
+      .stage-caption { min-height: 12em; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .stage-viewport:hover img, .thumb-card:hover { transform: none; }
+    }
 
     /* Footer */
     footer {
@@ -869,9 +894,38 @@
       .bento-grid, .gallery-strip, .plugin-split, .download-shell {
         grid-template-columns: 1fr;
       }
-      .nav-links { display: none; }
+      .nav { flex-wrap: wrap; gap: 8px; padding: 10px 14px; }
+      .nav-links { order: 3; width: 100%; flex-wrap: wrap; gap: 6px 12px; }
+      .nav-cta { display: none; }
+      .nav-right, .brand { white-space: nowrap; }
+      .nav-wrap { position: static; }
       .alpha-banner { flex-direction: column; align-items: flex-start; }
       .download-shell { padding: 24px; }
+    }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+    .lightbox :focus-visible { outline-color: white; }
+    .plugin-split > *, .download-shell > *, .slot-item > *, .code-body, .code-header { min-width: 0; }
+    .slot-item, .artifact-pill, .plugin-split, .download-shell { overflow-wrap: anywhere; }
+    .code-body { overflow: auto; }
+    .code-header, .slot-item { flex-wrap: wrap; }
+    .stage-viewport { display: block; width: 100%; border: none; padding: 0; }
+    .thumb-card { cursor: zoom-in; }
+    @media (max-width: 600px) {
+      .alpha-left, .stage-caption { flex-direction: column; align-items: flex-start; }
+      .alpha-left { gap: 10px; font-size: 15px; }
+      .brand-sub, .hero-meta span:nth-child(even) { display: none; }
+      .nav-links a { font-size: 13px; padding: 5px 0; }
+      .nav-links a:last-child { display: none; }
+      .theme-btn, .seg-btn { padding: 9px 10px; }
+      .segmented { flex-wrap: wrap; justify-content: center; border-radius: 18px; }
+      .seg-btn { white-space: nowrap; flex: 1 0 auto; }
+      h1 { font-size: clamp(28px, 9vw, 44px); }
+      .hero-meta { font-size: 14px; color: var(--text-secondary); }
+      .slot-item, .download-shell, .glass-panel { padding: 14px; }
+      .footer { flex-wrap: wrap; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
     }
   </style>
 </head>
@@ -911,7 +965,7 @@
       <a class="alpha-link" href="#download">首次打开提示处理 →</a>
     </div>
 
-    <section class="hero" id="showcase">
+    <section class="hero">
       <div class="hero-eyebrow">
         <span class="eyebrow-dot" aria-hidden="true"></span>
         <span>原生 macOS 文件管理器 · Swift / AppKit + Rust Core · GPL-3.0</span>
@@ -924,7 +978,7 @@
         <a class="btn btn-primary" href="https://github.com/waltxao/FlowFinder/releases/tag/V0.8.1-Alpha" target="_blank" rel="noreferrer">
           下载 V0.8.1-Alpha 预览版
         </a>
-        <a class="btn btn-secondary" href="PLUGIN-GUIDE.md">
+        <a class="btn btn-secondary" href="https://github.com/waltxao/FlowFinder/blob/main/docs/PLUGIN-GUIDE.md">
           插件适配指南 (SDK v1) →
         </a>
         <a class="btn btn-secondary" href="https://github.com/waltxao/FlowFinder" target="_blank" rel="noreferrer">
@@ -932,7 +986,7 @@
         </a>
       </div>
       <div class="hero-meta">
-        <span>Apple Silicon 原生构建</span>
+        <span>Apple Silicon（arm64）· macOS 26.0 或更高版本</span>
         <span>·</span>
         <span>开源协议 GPL-3.0</span>
         <span>·</span>
@@ -940,12 +994,12 @@
       </div>
 
       <!-- Interactive Real-Device Screenshot Showcase -->
-      <div class="showcase-wrap">
+      <div id="showcase" class="showcase-wrap">
         <div class="showcase-controls">
-          <div class="segmented" role="tablist" aria-label="切换真机功能视图">
-            <button class="seg-btn active" type="button" role="tab" aria-selected="true" data-scene="hero">双栏卡片工作台</button>
-            <button class="seg-btn" type="button" role="tab" aria-selected="false" data-scene="preview">内联预览与编辑</button>
-            <button class="seg-btn" type="button" role="tab" aria-selected="false" data-scene="plugin">插件中心 · SDK v1</button>
+          <div class="segmented" role="group" aria-label="切换真机功能视图">
+            <button class="seg-btn active" type="button" aria-pressed="true" data-scene="hero">双栏卡片工作台</button>
+            <button class="seg-btn" type="button" aria-pressed="false" data-scene="preview">内联预览与编辑</button>
+            <button class="seg-btn" type="button" aria-pressed="false" data-scene="plugin">插件中心 · SDK v1</button>
           </div>
           <div class="segmented" role="group" aria-label="切换截图深浅色外观">
             <button class="seg-btn active" type="button" data-shot-mode="light">☀ 浅色外观</button>
@@ -954,10 +1008,12 @@
         </div>
 
         <div class="stage-frame">
-          <div class="stage-viewport" id="stage-viewport" title="点击放大查看高清真机截图">
+          <button type="button" aria-haspopup="dialog" class="stage-viewport" id="stage-viewport" title="点击放大查看高清真机截图">
             <img id="stage-img" src="images/hero-light.png?v=26121922" alt="FlowFinder 双栏卡片工作台真机截图" loading="eager" />
-            <span class="zoom-hint">⤢ 点击放大查看高清原图</span>
-          </div>
+            <span class="zoom-hint">⤢ 查看大图及原图</span>
+            <span class="stage-status" role="status"></span>
+          </button>
+          <button id="retry-shot" type="button" hidden>重试加载截图</button>
           <div class="stage-caption">
             <div>
               <strong id="stage-title">双栏卡片工作台 · 液态玻璃舞台</strong>
@@ -1028,21 +1084,21 @@
 
       <!-- Quick visual comparison thumbnails -->
       <div class="gallery-strip">
-        <div class="thumb-card" data-open-lightbox="hero">
+        <div role="button" tabindex="0" aria-haspopup="dialog" aria-label="放大双栏卡片工作台截图" class="thumb-card" data-open-lightbox="hero">
           <img class="sync-shot" data-scene-img="hero" src="images/hero-light.png?v=26121922" alt="双栏卡片工作台" loading="lazy" />
           <div class="thumb-meta">
             <h4>双栏卡片工作台</h4>
             <p>侧栏磁盘用量、双目录并排对比与悬浮底坞</p>
           </div>
         </div>
-        <div class="thumb-card" data-open-lightbox="preview">
+        <div role="button" tabindex="0" aria-haspopup="dialog" aria-label="放大内联预览与编辑截图" class="thumb-card" data-open-lightbox="preview">
           <img class="sync-shot" data-scene-img="preview" src="images/preview-card-light.png?v=26121922" alt="内联预览与文本编辑" loading="lazy" />
           <div class="thumb-meta">
             <h4>内联预览与编辑卡</h4>
             <p>来源卡右侧无缝展开，支持文本实时编辑与保存</p>
           </div>
         </div>
-        <div class="thumb-card" data-open-lightbox="plugin">
+        <div role="button" tabindex="0" aria-haspopup="dialog" aria-label="放大插件中心截图" class="thumb-card" data-open-lightbox="plugin">
           <img class="sync-shot" data-scene-img="plugin" src="images/plugin-center-light.png?v=26121922" alt="插件中心与扩展管理" loading="lazy" />
           <div class="thumb-meta">
             <h4>插件中心与沙盒扫描</h4>
@@ -1113,7 +1169,7 @@
           </div>
 
           <p style="margin:18px 0 0;font-size:13.5px">
-            <a href="PLUGIN-GUIDE.md" style="color:var(--accent);font-weight:650">阅读完整插件适配指南（docs/PLUGIN-GUIDE.md）→</a>
+            <a href="https://github.com/waltxao/FlowFinder/blob/main/docs/PLUGIN-GUIDE.md" style="color:var(--accent);font-weight:650">阅读完整插件适配指南（docs/PLUGIN-GUIDE.md）→</a>
           </p>
         </div>
 
@@ -1154,10 +1210,11 @@
           <div class="section-kicker" style="margin-bottom:6px">Pre-release · V0.8.1-Alpha</div>
           <h3>下载 V0.8.1-Alpha 技术预览</h3>
           <p>
+            <strong>仅支持 Apple Silicon（arm64）· macOS 26.0 或更高版本。</strong>旧系统无法通过首次打开命令解决兼容性问题。<br />
             提供 Apple Silicon 原生 <code>.dmg</code> 镜像、<code>.zip</code> 压缩包与 <code>.sha256</code> 校验文件。
           </p>
           <div class="download-warn">
-            <strong>⚠ 重要提示：</strong>当前为早期技术预览版，<strong>使用过程中可能存在大量 bug，请勿用于唯一重要的生产文件</strong>。本版本尚未进行苹果官方 Developer ID 公证，首次打开如提示「无法验证开发者」，请执行右侧终端命令解除隔离属性。
+            <strong>⚠ 重要提示：</strong>当前为早期技术预览版，<strong>使用过程中可能存在大量 bug，请勿用于唯一重要的生产文件</strong>。本版本尚未进行苹果官方 Developer ID 公证，首次打开如提示「无法验证开发者」，请执行“首次打开”终端命令解除隔离属性。
           </div>
           <div class="artifact-pills">
             <span class="artifact-pill">FlowFinder-0.8.1-Alpha.dmg</span>
@@ -1194,7 +1251,7 @@ xattr -cr /Applications/FlowFinder.app</pre>
     <div class="container footer-inner">
       <div>© 2026 FlowFinder Contributors · 开源协议 <strong>GPL-3.0</strong> · 当前为 V0.8.1-Alpha 技术预览（可能存在大量 bug）</div>
       <div class="footer-links">
-        <a href="PLUGIN-GUIDE.md">插件适配指南</a>
+        <a href="https://github.com/waltxao/FlowFinder/blob/main/docs/PLUGIN-GUIDE.md">插件适配指南</a>
         <a href="https://github.com/waltxao/FlowFinder/releases/tag/V0.8.1-Alpha" target="_blank" rel="noreferrer">Releases</a>
         <a href="https://github.com/waltxao/FlowFinder/blob/main/LICENSE" target="_blank" rel="noreferrer">GPL-3.0</a>
         <a href="https://github.com/waltxao/FlowFinder" target="_blank" rel="noreferrer">GitHub</a>
@@ -1203,15 +1260,16 @@ xattr -cr /Applications/FlowFinder.app</pre>
   </footer>
 
   <!-- Fullscreen Lightbox -->
-  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="真机截图高清预览">
+  <dialog class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="真机截图高清预览">
     <div class="lightbox-inner">
       <img id="lightbox-img" src="" alt="" />
       <div class="lightbox-bar">
         <span id="lightbox-caption"></span>
+        <a id="original-shot" target="_blank" rel="noopener noreferrer">查看原图 ↗</a>
         <button class="lightbox-close" id="lightbox-close" type="button">关闭 (Esc)</button>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <script>
     (function () {
@@ -1255,28 +1313,53 @@ xattr -cr /Applications/FlowFinder.app</pre>
       function applyPageTheme(mode) {
         pageTheme = mode;
         root.setAttribute('data-theme', mode);
+        document.getElementById('page-theme-toggle').setAttribute('aria-pressed', String(mode === 'dark'));
         themeLabel.textContent = mode === 'dark' ? '浅色模式' : '深色模式';
         themeIcon.textContent = mode === 'dark' ? '☀' : '☾';
       }
 
+      var renderID = 0;
+      var viewport = document.getElementById('stage-viewport');
+      var stageStatus = viewport.querySelector('.stage-status');
+      var retryShot = document.getElementById('retry-shot');
+      retryShot.addEventListener('click', function () { renderStage(); });
+
       function renderStage() {
         var s = scenes[currentScene];
         var nextSrc = s[shotMode];
-        stageImg.style.opacity = '0.65';
-        stageImg.src = nextSrc;
-        stageImg.alt = s.title + '（' + (shotMode === 'dark' ? '深色' : '浅色') + '）';
-        stageTitle.textContent = s.title;
-        stageDesc.textContent = s.desc;
-        stageBadge.textContent = s.badge;
-        setTimeout(function () { stageImg.style.opacity = '1'; }, 80);
+        var id = ++renderID;
+        viewport.disabled = true;
+        stageStatus.textContent = '正在加载截图…';
+        retryShot.hidden = true;
+        var shot = new Image();
+        shot.onload = function () {
+          if (id !== renderID) return;
+          stageImg.src = nextSrc;
+          stageImg.alt = s.title + '（' + (shotMode === 'dark' ? '深色' : '浅色') + '）';
+          stageTitle.textContent = s.title;
+          stageDesc.textContent = s.desc;
+          stageBadge.textContent = s.badge;
+          stageStatus.textContent = '';
+          viewport.disabled = false;
+        };
+        shot.onerror = function () {
+          if (id !== renderID) return;
+          stageStatus.textContent = '截图加载失败';
+          stageTitle.textContent = s.title;
+          stageDesc.textContent = '';
+          stageBadge.textContent = '图片不可用';
+          retryShot.hidden = false;
+        };
+        shot.src = nextSrc;
 
         document.querySelectorAll('[data-scene]').forEach(function (btn) {
           var active = btn.getAttribute('data-scene') === currentScene;
           btn.classList.toggle('active', active);
-          btn.setAttribute('aria-selected', active ? 'true' : 'false');
+          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
         });
         document.querySelectorAll('[data-shot-mode]').forEach(function (btn) {
           btn.classList.toggle('active', btn.getAttribute('data-shot-mode') === shotMode);
+          btn.setAttribute('aria-pressed', String(btn.getAttribute('data-shot-mode') === shotMode));
         });
         document.querySelectorAll('.sync-shot').forEach(function (img) {
           var sc = img.getAttribute('data-scene-img');
@@ -1313,22 +1396,35 @@ xattr -cr /Applications/FlowFinder.app</pre>
       function openLightbox(sceneKey) {
         var s = scenes[sceneKey || currentScene];
         lightboxImg.src = s[shotMode];
+        document.getElementById('original-shot').href = s[shotMode];
         lightboxImg.alt = s.title;
         lightboxCaption.textContent = s.title + ' · ' + (shotMode === 'dark' ? '深色外观' : '浅色外观');
-        lightbox.classList.add('open');
+        lightbox.showModal();
+        document.getElementById('lightbox-close').focus();
       }
       function closeLightbox() {
-        lightbox.classList.remove('open');
+        lightbox.close();
       }
 
       document.getElementById('stage-viewport').addEventListener('click', function () {
         openLightbox(currentScene);
       });
       document.querySelectorAll('[data-open-lightbox]').forEach(function (el) {
+        el.addEventListener('keydown', function (event) {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            el.click();
+          }
+        });
         el.addEventListener('click', function () {
           var key = el.getAttribute('data-open-lightbox');
-          currentScene = key;
-          renderStage();
+          var image = el.querySelector('img');
+          if (!image.complete || !image.naturalWidth) {
+            currentScene = key;
+            renderStage();
+            viewport.scrollIntoView({block: 'center'});
+            return;
+          }
           openLightbox(key);
         });
       });
@@ -1336,22 +1432,46 @@ xattr -cr /Applications/FlowFinder.app</pre>
       lightbox.addEventListener('click', function (e) {
         if (e.target === lightbox) closeLightbox();
       });
-      document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape' && lightbox.classList.contains('open')) closeLightbox();
+      lightbox.addEventListener('keydown', function (event) {
+        if (event.key === 'Tab') {
+          event.preventDefault();
+          var close = document.getElementById('lightbox-close');
+          var original = document.getElementById('original-shot');
+          (document.activeElement === close ? original : close).focus();
+        }
       });
 
       // Copy buttons
       document.querySelectorAll('.copy-btn').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var el = document.getElementById(btn.getAttribute('data-copy'));
-          if (!el) return;
-          var text = el.innerText;
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(function () {
-              var prev = btn.textContent;
-              btn.textContent = '已复制 ✓';
-              setTimeout(function () { btn.textContent = prev; }, 1500);
-            });
+        var label = btn.textContent;
+        var timer;
+        var attempt = 0;
+        var feedback = document.createElement('div');
+        feedback.className = 'copy-feedback';
+        feedback.setAttribute('role', 'status');
+        btn.closest('.code-bar').after(feedback);
+        btn.addEventListener('click', async function () {
+          var el = document.getElementById(btn.dataset.copy);
+          var id = ++attempt;
+          clearTimeout(timer);
+          feedback.textContent = '';
+          btn.textContent = label;
+          try {
+            await navigator.clipboard.writeText(el.innerText);
+            if (id !== attempt) return;
+            btn.textContent = '已复制';
+            feedback.textContent = '已复制到剪贴板';
+            timer = setTimeout(function () {
+              btn.textContent = label;
+              feedback.textContent = '';
+            }, 1500);
+          } catch (error) {
+            if (id !== attempt) return;
+            feedback.textContent = '复制失败，可选中下方内容手动复制。';
+            var range = document.createRange();
+            range.selectNodeContents(el);
+            window.getSelection().removeAllRanges();
+            window.getSelection().addRange(range);
           }
         });
       });

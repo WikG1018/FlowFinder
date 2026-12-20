@@ -89,16 +89,16 @@ extension MainWindowController {
     // MARK: - 展开 / 收起
 
     func dockExpandInspector() {
-        guard !viewModel(slot: activePaneSlot).selectedFiles.isEmpty
-                || !viewModel(slot: activePaneSlot).state.path.isEmpty else { return }
+        let payload = windowDockCoordinator.model.payload
+        guard payload.hasSelection || !payload.directoryPath.isEmpty else { return }
         refreshDockInspectorContent()
         windowDockCoordinator.model.setState(.expanded)
         refreshWindowDock()
     }
 
     func dockCollapseInspector() {
-        let vm = viewModel(slot: activePaneSlot)
-        windowDockCoordinator.model.setState(vm.selectedFiles.isEmpty ? .focusedIdle : .focusedSelected)
+        let model = windowDockCoordinator.model
+        model.setState(model.payload.hasSelection ? .focusedSelected : .focusedIdle)
         refreshWindowDock()
     }
 
@@ -114,7 +114,7 @@ extension MainWindowController {
             setInspectorThumbnail(for: payload.directoryPath.isEmpty ? nil : payload.directoryPath,
                                   expectedCardID: windowDockCoordinator.focusedCardID)
             model.inspectorActiveTags = []
-            model.inspectorComment = ""
+            _ = model.beginComment(card: nil, path: nil)
             return
         }
         let perms: String? = {
@@ -128,18 +128,30 @@ extension MainWindowController {
                               expectedCardID: windowDockCoordinator.focusedCardID)
         model.inspectorActiveTags = Set(payload.selectedFiles.flatMap { $0.tags.map(\.color) })
         // W4B-0.14：备注走异步真读 —— 同步 `getxattr` 在慢盘上会卡主线程。
-        let commentPath = payload.selectedFiles.first?.path
+        let commentPath = payload.selectedFiles.count == 1 ? payload.selectedFiles.first?.path : nil
         let expectedCard = windowDockCoordinator.focusedCardID
         // W4C-6：**不再**在主线程跑任何 `getxattr`。先置空，真值由后台读回。
         // 置空而不是保留旧值：换选后旧备注属于上一个文件，留着就是「张冠李戴」。
-        model.inspectorComment = ""
+        let request = model.beginComment(card: expectedCard, path: commentPath)
+        if model.capability == .search, let path = commentPath {
+            DispatchQueue.global(qos: .utility).async {
+                let values = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.creationDateKey])
+                guard let date = values?.creationDate else { return }
+                DispatchQueue.main.async {
+                    guard model.commentRequest == request,
+                          let file = model.payload.selectedFiles.first, file.path == path else { return }
+                    let entry = FileEntry(path: path, name: file.name, isDirectory: file.isDirectory,
+                                          size: file.size, modificationDate: file.modificationDate, creationDate: date)
+                    model.inspectorContent = FFBottomDockInspectorContent.make(entries: [entry], permissions: perms)
+                }
+            }
+        }
         if let commentPath {
             Self.loadDockInspectorComment(for: commentPath, expectedCardID: expectedCard) { [weak self] text in
                 guard let self,
                       self.windowDockCoordinator.focusedCardID == expectedCard,
-                      self.windowDockCoordinator.model.inspectorThumbnailPath == commentPath
-                        || self.windowDockCoordinator.model.state == .expanded else { return }
-                self.windowDockCoordinator.model.inspectorComment = text
+                      self.windowDockCoordinator.model.payload.selectedFiles.first?.path == commentPath else { return }
+                self.windowDockCoordinator.model.receiveComment(text, request: request)
             }
         }
     }
@@ -251,10 +263,38 @@ extension MainWindowController {
     // MARK: - 动作
 
     /// 底坞动作圆钮 → 既有菜单/文件操作路径（不新造任何 IO）。
+    /// 搜索结果不是某一栏目录的选区。卡片、载荷和实时行任一变化都应中止，绝不回退到目录。
+    func performSearchDockAction(_ action: FFSearchDockAction, target: FFSearchDockTarget) {
+        let dock = windowDockCoordinator
+        let focus = isCardDeckTakeoverOn
+            ? cardDeck.focusedCardIDForQA
+            : FFWindowDockCoordinator.classicFocusTab(controller: self)?.id
+        guard dock.focusedCardID == focus,
+              let path = target.resolve(focus: focus, model: dock.model, box: focusedDockBox()) else {
+            refreshWindowDock()
+            FFGlassDialogHost.presentAlert(title: "搜索结果已变化或文件不可用", message: "请重新选择文件后再试。")
+            return
+        }
+        switch action {
+        case .expand: dockExpandInspector()
+        case .locate:
+            locateSearchResult(in: (path as NSString).deletingLastPathComponent, selecting: path)
+        case .preview: openPreviewCard(for: [path], startingAt: 0)
+        case .file(.copy): copyFilePathsToClipboard([path])
+        case .file(.showInfo): showFileInfo(forPath: path)
+        case .file(.share):
+            NSSharingServicePicker(items: [URL(fileURLWithPath: path)])
+                .show(relativeTo: dock.host.bounds, of: dock.host, preferredEdge: .minY)
+        case .file:
+            FFGlassDialogHost.presentAlert(title: "请在文件所在的目录卡中执行此操作")
+        }
+    }
+
     func dockPerform(action: FFBottomDockAction) {
+        guard windowDockCoordinator.model.capability != .search else { return }
         activatePane(slot: activePaneSlot)
         switch action {
-        case .copy: menuCopyToOther(nil)
+        case .copy: menuCopy(nil)
         case .cut: menuCut(nil)
         case .paste: menuPaste(nil)
         case .moveTo: menuMoveToOther(nil)
@@ -277,6 +317,7 @@ extension MainWindowController {
     }
 
     func dockMoveTo(_ targetPath: String) {
+        guard windowDockCoordinator.model.capability != .search else { return }
         // W4B-0.14：`side` 只是 `explicitSourceSlot` 缺失时的兜底字符串，
         // 真正的源槽位由显式参数决定 —— 因此这里必须把 `activePaneSlot` 原样传下去，
         // 不能让「槽 2 被压成 right」的旧映射生效（第三栏的「移动到」会搬错源）。
@@ -286,9 +327,13 @@ extension MainWindowController {
                                   sourceSlot: activePaneSlot)
     }
 
-    func dockChooseFolder() { chooseDestinationFolderAndMove(sourceSlot: activePaneSlot) }
+    func dockChooseFolder() {
+        guard windowDockCoordinator.model.capability != .search else { return }
+        chooseDestinationFolderAndMove(sourceSlot: activePaneSlot)
+    }
 
     func dockOpenPreviewCard(paths: [String], index: Int) {
+        guard windowDockCoordinator.model.capability != .search else { return }
         guard !paths.isEmpty else {
             // 展开卡缩略图点击：用当前选中（或当前目录里的可预览项）开预览卡。
             let files = viewModel(slot: activePaneSlot).selectedFiles
@@ -299,13 +344,21 @@ extension MainWindowController {
         openPreviewCard(for: paths, startingAt: index)
     }
 
+    private var editableDockItem: FileEntry? {
+        let model = windowDockCoordinator.model
+        let files = viewModel(slot: activePaneSlot).selectedFiles
+        guard model.capability == .folder, files.count == 1,
+              model.payload.selectedFiles.map(\.path) == files.map(\.path) else { return nil }
+        return files.first
+    }
+
     func dockRenameSelected(to newName: String) {
-        guard let first = viewModel(slot: activePaneSlot).selectedFiles.first else { return }
+        guard let first = editableDockItem else { return }
         viewModel(slot: activePaneSlot).renameFile(first.path, to: newName)
     }
 
     func dockToggleTag(_ hex: String) {
-        guard let first = viewModel(slot: activePaneSlot).selectedFiles.first else { return }
+        guard let first = editableDockItem else { return }
         let name = TagColor.fromHex(hex).displayName
         let has = first.tags.contains {
             FFTagColorPalette.normalizedHex($0.color).caseInsensitiveCompare(
@@ -321,19 +374,26 @@ extension MainWindowController {
     }
 
     func dockCommitComment(_ text: String) {
-        guard let path = viewModel(slot: activePaneSlot).selectedFiles.first?.path else { return }
-        let key = "com.apple.metadata:kMDItemFinderComment"
-        if text.isEmpty {
-            _ = removexattr(path, key, 0)
-        } else if let data = try? PropertyListSerialization.data(fromPropertyList: text,
-                                                                 format: .binary, options: 0) {
-            data.withUnsafeBytes { _ = setxattr(path, key, $0.baseAddress!, data.count, 0, 0) }
+        let model = windowDockCoordinator.model
+        guard let path = editableDockItem?.path, model.inspectorComment == text else {
+            model.commentFeedback = "选区已变化，未保存"
+            return
         }
+        let key = "com.apple.metadata:kMDItemFinderComment"
+        let success: Bool
+        if text.isEmpty {
+            success = removexattr(path, key, 0) == 0 || errno == ENOATTR
+        } else if let data = try? PropertyListSerialization.data(fromPropertyList: text, format: .binary, options: 0) {
+            success = data.withUnsafeBytes { setxattr(path, key, $0.baseAddress!, data.count, 0, 0) == 0 }
+        } else { success = false }
+        if success { model.commentSaved() }
+        else { model.commentFeedback = "保存失败，请检查写入权限后重试" }
     }
 
     // MARK: - AI / 过滤
 
     func dockOpenAI() {
+        guard windowDockCoordinator.model.capability != .search else { return }
         windowDockCoordinator.model.setState(.aiCommand)
         refreshWindowDock()
     }
@@ -364,6 +424,7 @@ extension MainWindowController {
     }
 
     func dockRunQuickOrganize(_ action: FFQuickOrganizeAction) {
+        guard windowDockCoordinator.model.capability != .search else { return }
         dockCloseAI()
         presentQuickOrganize(action: action, for: viewModel(slot: activePaneSlot))
     }
