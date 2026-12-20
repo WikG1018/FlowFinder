@@ -493,8 +493,7 @@ final class FFTextEditorCardView: NSView, WKNavigationDelegate, STTextViewDelega
         format = fmt
         if background {
             DispatchQueue.global(qos: .userInitiated).async {
-                let before = FFDocumentVersion(url)
-                let result = FFTextFilePolicy.load(url: url)
+                let (before, result) = FFDocumentVersion.read(url)
                 DispatchQueue.main.async {
                     guard self.documentID == id else { return }
                     self.version = before
@@ -502,8 +501,9 @@ final class FFTextEditorCardView: NSView, WKNavigationDelegate, STTextViewDelega
                 }
             }
         } else {
-            version = FFDocumentVersion(url)
-            setContent(FFTextFilePolicy.load(url: url))
+            let (before, result) = FFDocumentVersion.read(url)
+            version = before
+            setContent(result)
         }
     }
 
