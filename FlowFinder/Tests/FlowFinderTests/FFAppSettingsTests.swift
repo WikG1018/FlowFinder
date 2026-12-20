@@ -1,68 +1,6 @@
 import XCTest
 @testable import FlowFinder
 
-@MainActor
-final class FFAuditRegressionTests: XCTestCase {
-    private func temporary() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        return dir
-    }
-
-    func testNoOverwriteAfterExternalSave() throws {
-        let path = try temporary().appendingPathComponent("file.txt")
-        try Data("a".utf8).write(to: path)
-        let original = try XCTUnwrap(FFDocumentVersion(path))
-        let next = try original.save("b", to: path)
-        try Data("c".utf8).write(to: path)
-        XCTAssertThrowsError(try next.save("draft", to: path))
-        XCTAssertEqual(try Data(contentsOf: path), Data("c".utf8))
-    }
-
-    func testReplacedDropSourceAndConcurrentAdd() throws {
-        let dir = try temporary()
-        let file = dir.appendingPathComponent("test")
-        try Data([1]).write(to: file)
-        let store = FFDropStackStore(items: [FFDropStackItem(path: file.path)])
-        let snapshot = try XCTUnwrap(store.beginTransfer())
-        try FileManager.default.moveItem(at: file, to: dir.appendingPathComponent("old"))
-        try Data([2]).write(to: file)
-        let result = store.flush(into: dir.appendingPathComponent("dst").path, mover: { _,_ in
-            XCTFail("must not move replacement")
-            return nil
-        })
-        XCTAssertEqual(result.failures.count, 1)
-        _ = store.add(FFDropStackItem(path: file.path))
-        store.finishTransfer(snapshot, result: result)
-        XCTAssertNotEqual(store.items.first?.id, snapshot.first?.id)
-    }
-
-    func testCorruptCardSetsAreProtected() throws {
-        let path = try temporary().appendingPathComponent("sets.json")
-        let original = Data("invalid".utf8)
-        try original.write(to: path)
-        let store = FFSavedCardSetStore(fileURL: path)
-        XCTAssertNil(store.add(name: "test", cards: [.init(kind: "folder", path: "/tmp")]))
-        XCTAssertTrue(store.sets.isEmpty)
-        XCTAssertEqual(try Data(contentsOf: path), original)
-    }
-
-    func testReleaseNotesCannotUpgradeApp() {
-        XCTAssertEqual(FFUpdateDecision.evaluate(localMarketing: "0.8.1", localBuild: "1",
-            releaseText: "依赖 2.4.1", releaseTag: "v0.8.1"), .upToDate)
-    }
-
-    func testSMBAccountsAndRenamePlan() {
-        let ids = ["A;u@host:445", "B;u@host:445", "B;u@host:446"].compactMap {
-            FFSMBURL.parse("smb://" + $0 + "/share")?.credentialAccount
-        }
-        XCTAssertEqual(Set(ids).count, 3)
-        let diff = FFOrganizePlanDiff(items: [.init(operation: .rename, sourcePath: "/tmp/a", targetPath: "/tmp/b")])
-        XCTAssertEqual(diff.legacyPlan().moves.first?.targetPath, "/tmp/b")
-    }
-}
-
 /// 批次 1：设置读取与策略纯函数。
 /// 每个设置都用注入的 UserDefaults 断言默认值与生效值，避免污染真实偏好。
 final class FFAppSettingsTests: XCTestCase {
@@ -385,4 +323,103 @@ private final class FFSMBTestCredentialStore: FFSMBCredentialStoring {
     }
     func load(account: String) -> String? { saved[account] }
     func delete(account: String) { saved.removeValue(forKey: account) }
+}
+
+@MainActor
+final class FFAuditRegressionTests: XCTestCase {
+    private func temporary() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir
+    }
+
+    func testNoOverwriteAfterExternalSave() throws {
+        let path = try temporary().appendingPathComponent("file.txt")
+        try Data("a".utf8).write(to: path)
+        let original = try XCTUnwrap(FFDocumentVersion(path))
+        let next = try original.save("b", to: path)
+        try Data("c".utf8).write(to: path)
+        XCTAssertThrowsError(try next.save("draft", to: path))
+        XCTAssertEqual(try Data(contentsOf: path), Data("c".utf8))
+    }
+
+    func testReplacedDropSourceAndConcurrentAdd() throws {
+        let dir = try temporary()
+        let file = dir.appendingPathComponent("test")
+        try Data([1]).write(to: file)
+        let store = FFDropStackStore(items: [FFDropStackItem(path: file.path)])
+        let snapshot = try XCTUnwrap(store.beginTransfer())
+        try FileManager.default.moveItem(at: file, to: dir.appendingPathComponent("old"))
+        try Data([2]).write(to: file)
+        let result = store.flush(into: dir.appendingPathComponent("dst").path, mover: { _,_ in
+            XCTFail("must not move replacement")
+            return nil
+        })
+        XCTAssertEqual(result.failures.count, 1)
+        _ = store.add(FFDropStackItem(path: file.path))
+        store.finishTransfer(snapshot, result: result)
+        XCTAssertNotEqual(store.items.first?.id, snapshot.first?.id)
+    }
+
+    func testCorruptCardSetsAreProtected() throws {
+        let path = try temporary().appendingPathComponent("sets.json")
+        let original = Data("invalid".utf8)
+        try original.write(to: path)
+        let store = FFSavedCardSetStore(fileURL: path)
+        XCTAssertNil(store.add(name: "test", cards: [.init(kind: "folder", path: "/tmp")]))
+        XCTAssertTrue(store.sets.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: path), original)
+    }
+
+    func testReleaseNotesCannotUpgradeApp() {
+        XCTAssertEqual(FFUpdateDecision.evaluate(localMarketing: "0.8.1", localBuild: "1",
+            releaseText: "依赖 2.4.1", releaseTag: "v0.8.1"), .upToDate)
+    }
+
+    func testSMBAccountsAndRenamePlan() {
+        let ids = ["A;u@host:445", "B;u@host:445", "B;u@host:446"].compactMap {
+            FFSMBURL.parse("smb://" + $0 + "/share")?.credentialAccount
+        }
+        XCTAssertEqual(Set(ids).count, 3)
+        let diff = FFOrganizePlanDiff(items: [.init(operation: .rename, sourcePath: "/tmp/a", targetPath: "/tmp/b")])
+        XCTAssertEqual(diff.legacyPlan().moves.first?.targetPath, "/tmp/b")
+    }
+
+    func testBoundaryAndMalformedResponse() throws {
+        let dir = try temporary()
+        let path = dir.appendingPathComponent("text.txt")
+        try Data(String(repeating: "汉", count: 700_000).utf8).write(to: path)
+        guard case let .readonlyPreview(text, _) = FFTextFilePolicy.load(url: path) else {
+            return XCTFail("Expected a bounded preview")
+        }
+        XCTAssertEqual(text, String(repeating: "汉", count: FFTextFilePolicy.readonlyPrefixBytes / 3))
+        XCTAssertThrowsError(try FFThirdPartyOrganizeCompiler.checkedPlan(reply: "invalid", directory: dir, entries: []))
+        XCTAssertTrue(try FFThirdPartyOrganizeCompiler.checkedPlan(reply: #"{"renames":[]}"#, directory: dir, entries: []).isEmpty)
+    }
+
+    func testCardWriteRollback() throws {
+        let dir = try temporary()
+        let path = dir.appendingPathComponent("sets.json")
+        let store = FFSavedCardSetStore(fileURL: path)
+        let entry = FFSavedCardSet.Entry(kind: "folder", path: "/tmp")
+        let group = try XCTUnwrap(store.add(name: "before", cards: [entry]))
+        try FileManager.default.removeItem(at: path)
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false)
+        XCTAssertFalse(store.rename(group.id, to: "after"))
+        XCTAssertEqual(store.sets.first?.name, "before")
+        XCTAssertFalse(store.remove(group.id))
+        XCTAssertEqual(store.sets.count, 1)
+    }
+
+    func testEmptyDirectorySyncAndOverlappingRoots() throws {
+        let left = try temporary(), right = try temporary()
+        let child = left.appendingPathComponent("empty")
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        let diff = try FFFolderSyncService.diff(left: left.path, right: right.path)
+        let result = FFFolderSyncService.execute(diff, left: left.path, right: right.path, direction: .leftToRight)
+        XCTAssertEqual(result.applied, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: right.appendingPathComponent("empty").path))
+        XCTAssertThrowsError(try FFFolderSyncService.diff(left: left.path, right: child.path))
+    }
 }
