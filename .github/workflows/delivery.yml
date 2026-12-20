@@ -1,0 +1,38 @@
+name: Delivery smoke checks
+on:
+  push:
+    branches: [validate/audit-delivery-081]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test QA acceptance with a disposable fake app
+        run: |
+          set -eu
+          for script in scripts/{deploy-desktop-copy,swift-test,package}.sh; do bash -n "$script"; done
+          if grep -E 'pkill|killall' Makefile scripts/swift-test.sh; then exit 1; fi
+          make -n clean
+          if make -n clean | grep -E 'project.xcworkspace|xcuserdata|Libraries'; then exit 1; fi
+          app="$RUNNER_TEMP/Mock.app"
+          root="$RUNNER_TEMP/qa"
+          mkdir -p "$app/Contents/MacOS"
+          install -m755 .github/mock-tour.sh "$app/Contents/MacOS/FlowFinder"
+          plutil -create xml1 "$app/Contents/Info.plist"
+          plutil -insert CFBundleVersion -string 123 "$app/Contents/Info.plist"
+          export QA_TOUR_APP="$app" QA_TOUR_DIR="$root"
+          MODE=good make qa-tour
+          current=$(cat "$root/last-passed")
+          cp "$current/qa-report.json" "$root/qa-report.json"
+          for mode in crash wrong nooutput; do
+            if MODE="$mode" make qa-tour; then exit 1; fi
+            test "$current" = "$(cat "$root/last-passed")"
+            echo "Correctly rejected $mode"
+          done
+          MODE=good make qa-tour
+          test "$current" != "$(cat "$root/last-passed")"
