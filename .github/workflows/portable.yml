@@ -1,0 +1,23 @@
+name: Portable storage and scheduler checks
+on:
+  push:
+    branches: [validate/model-1227]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise Rust modules without Mac FFI or watcher
+        run: |
+          set -eu
+          out=.github/portable/src/core
+          mkdir -p "$out"
+          cp rust-core/src/core/{task_scheduler,utils}.rs "$out"
+          sed '/^\/\/ .*FFI-level integration tests/,$d' rust-core/src/core/content_index.rs > "$out/content_index.rs"
+          cp rust-core/Cargo.lock .github/portable/
+          cargo test --manifest-path .github/portable/Cargo.toml --lib -- --test-threads=1
