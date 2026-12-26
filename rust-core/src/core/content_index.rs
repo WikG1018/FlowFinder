@@ -1012,7 +1012,7 @@ fn index_tree(
             return Ok(BuildResult::Cancelled);
         }
 
-        if let Some(op) = prepare_doc(conn, &cand.path, cand.mtime, cand.size)? {
+        if let Some(op) = prepare_doc(conn, &cand.path, cand.mtime, cand.size, false)? {
             batch.push(op);
         }
         processed += 1;
@@ -1066,7 +1066,8 @@ fn process_dirty(
                 let mtime = mtime_secs(&m);
                 let size = m.len();
                 if size <= MAX_FILE_SIZE && is_indexable_path(path) {
-                    if let Some(op) = prepare_doc(conn, path, mtime, size)? {
+                    // An explicit filesystem notification overrides the coarse mtime/size shortcut.
+                    if let Some(op) = prepare_doc(conn, path, mtime, size, true)? {
                         ops.push(op);
                     }
                 } else if let Some((id, body)) = existing_doc(conn, path)? {
@@ -1119,6 +1120,7 @@ fn prepare_doc(
     path: &str,
     mtime: i64,
     size: u64,
+    explicitly_dirty: bool,
 ) -> Result<Option<DocOp>, ContentIndexError> {
     let existing = conn
         .query_row(
@@ -1136,7 +1138,7 @@ fn prepare_doc(
         .optional()?;
 
     match existing {
-        Some((id, dm, ds, body)) if dm == mtime && ds == size as i64 => {
+        Some((id, dm, ds, body)) if !explicitly_dirty && dm == mtime && ds == size as i64 => {
             // Up-to-date text, but an index built by schema v1 has no vectors
             // for this document. Re-emit it so the vector arm gets populated
             // without forcing a full rebuild on upgrade (§9 additive migration).
@@ -1373,6 +1375,19 @@ fn read_body(path: &str, size: u64) -> Option<String> {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
+    // Check the BOM before interpreting zero bytes as a binary signature.
+    let little = bytes.starts_with(&[0xff, 0xfe]);
+    if little || bytes.starts_with(&[0xfe, 0xff]) {
+        if bytes.len() % 2 != 0 {
+            return None;
+        }
+        let units = bytes[2..].chunks_exact(2).map(|pair| {
+            let raw = [pair[0], pair[1]];
+            if little { u16::from_le_bytes(raw) } else { u16::from_be_bytes(raw) }
+        });
+        let text: String = char::decode_utf16(units).collect::<Result<_, _>>().ok()?;
+        return (!text.contains('\0')).then_some(text);
+    }
     let sniff_len = bytes.len().min(SNIFF_LEN);
     if bytes[..sniff_len].contains(&0u8) {
         return None;
