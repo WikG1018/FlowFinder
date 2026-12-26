@@ -16,7 +16,7 @@ jobs:
         working-directory: rust-core
         run: cargo test --lib -- --test-threads=1
   static:
-    runs-on: macos-26
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
