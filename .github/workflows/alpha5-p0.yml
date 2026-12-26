@@ -1,0 +1,63 @@
+name: Alpha5 native P0 verification
+on:
+  push:
+    branches: [validate/p0-alpha5-1227]
+permissions:
+  contents: read
+jobs:
+  regression:
+    if: github.repository == 'WikG1018/FlowFinder'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sw_vers
+          uname -m
+          ls -d /Applications/Xcode*.app
+          if [ -d /Applications/Xcode_27.0.app ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.0.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          swift --version
+          rustc --version
+          git rev-parse HEAD
+      - name: Parse Swift
+        run: |
+          git ls-files -z 'FlowFinder/FlowFinder/*.swift' 'FlowFinder/Tests/*.swift' | xargs -0 xcrun swiftc -frontend -parse
+      - name: Stage the UI source snapshots used by scripts/swift-test.sh
+        run: |
+          mkdir -p FlowFinder/FlowFinder/Resources/Icons
+          mkdir -p /tmp/ff-src-snapshot
+          cd FlowFinder/FlowFinder
+          while IFS= read -r f
+          do
+            flat="${f//\//__}"
+            cp "$f" "/tmp/ff-src-snapshot/$flat"
+          done < <(find UI -name '*.swift')
+          test -s /tmp/ff-src-snapshot/UI__FileListView.swift
+          test -s /tmp/ff-src-snapshot/UI__SwiftUI__Sidebar__FFSidebarSwiftUIView.swift
+      - name: Build and run targeted XCTest
+        env:
+          FF_TESTING: 1
+        run: |
+          set -euo pipefail
+          xcodebuild -project FlowFinder/FlowFinder.xcodeproj -scheme FlowFinderTests -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/DerivedData" -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO -only-testing:FlowFinderTests/FFSidebarTransferTests -only-testing:FlowFinderTests/FFCardEditingV081Tests -only-testing:FlowFinderTests/FFSidebarDropStackV081Tests -only-testing:FlowFinderTests/FFCopyUndoTests -only-testing:FlowFinderTests/FFDestructivePolicyTests -only-testing:FlowFinderTests/FFAppSettingsTests -only-testing:FlowFinderTests/FFSidebarSwiftUITests test 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E 'FF-5000|error:|fatal|failed|Failing|Test Case|Test Suite|Executed |BUILD |TEST |Could not resolve|failed to clone|Resolved source packages|Resolving Package Graph|unable to|warning:.*missing'
+      - name: Require all eight P0 cases to pass
+        if: always()
+        run: |
+          failures=0
+          for name in testQuitChecksEveryDistinctDraftAndCancellingDoesNotDiscardEarlierDrafts testQuitChecksSamePathEditorsAndRejectsChangedDiscardDecision testQuitRefusesFailedSaveAndReentrantQuit testRefreshingUnverifiedItemNeverAdoptsANewFile testVerifiedReferenceCanFollowRenamedOriginalButNotItsReplacement testDragRejectsReplacementWithoutReopeningAndNeverRemovesReaddedPath testSkipAndKeepBothAndNeverTreatTrashAsOrdinaryFolder testLateCollisionCannotReplaceTargetOnMoveOrCopy
+          do
+            if grep -E "Test Case .*$name.* passed" "$RUNNER_TEMP/build.log"; then
+              echo "PASS $name"
+            else
+              echo "::error::Not passed: $name"
+              failures=$((failures+1))
+            fi
+          done
+          test "$failures" -eq 0
