@@ -1,0 +1,33 @@
+name: Independent model regression
+on:
+  push:
+    branches: [validate/model-1227]
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile three unmodified model sources; exercise temporary files only
+        run: |
+          set -eu
+          cp FlowFinder/FlowFinder/{Model/FFTextFilePolicy,Model/FFSavedCardSetStore,AI/FFContentExtractor}.swift .github/model/Sources/FlowFinder/
+          tests=".github/model/Tests/RegressionTests"
+          mkdir -p "$tests"
+          for pair in FFAppSettingsTests:FFCardSetRecoveryTests FFPlan10CR2GatesTests:FFCardSetRecoveryTests FFCardEditingV081Tests:FFPreviewBoundaryTests ContentIndexBridgeTests:FFTextExtractionEncodingTests; do
+            name=${pair#*:}
+            file=FlowFinder/Tests/FlowFinderTests/${pair%:*}.swift
+            if grep -q "^final class $name:" "$file"; then
+              (echo 'import XCTest'; echo '@testable import FlowFinder'; sed -n "/^final class $name:/,/^}/p" "$file") > "$tests/$name.swift"
+            fi
+          done
+          test "$(ls "$tests" | wc -l)" -eq 3
+          swift test --package-path .github/model
+      - name: Rust regressions
+        if: always()
+        working-directory: rust-core
+        run: cargo test --lib -- --test-threads=1
