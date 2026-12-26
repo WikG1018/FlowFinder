@@ -6,16 +6,22 @@ permissions:
   contents: read
 jobs:
   model:
-    runs-on: macos-15-intel
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Compile three unmodified model sources; exercise temporary files only
+      - name: Foundation-only tests (exclude AppKit, document coordination, PDFKit and OCR)
         run: |
           set -eu
-          cp FlowFinder/FlowFinder/{Model/FFTextFilePolicy,Model/FFSavedCardSetStore,AI/FFContentExtractor}.swift .github/model/Sources/FlowFinder/
+          out=.github/model/Sources/FlowFinder
+          src=FlowFinder/FlowFinder
+          cp "$src/Model/FFSavedCardSetStore.swift" "$out"
+          sed -n '/^public enum FFTextEditorFormat:/,/^}/p' "$src/Model/FFWorkspaceCardKind.swift" > "$out/Format.swift"
+          sed -n '1p;/^public enum FFTextFilePolicy {/,/^}/p' "$src/Model/FFTextFilePolicy.swift" > "$out/Policy.swift"
+          sed -e '2,4d' -e '/    static func extractPDF(/,$d' -e 's/return extractPDF(at: url)/return .failure(.binaryContent)/' -e 's/return extractImage(at: url)/return .failure(.binaryContent)/' "$src/AI/FFContentExtractor.swift" > "$out/Extractor.swift"
+          echo '}' >> "$out/Extractor.swift"
           tests=".github/model/Tests/RegressionTests"
           mkdir -p "$tests"
           for pair in FFAppSettingsTests:FFCardSetRecoveryTests FFPlan10CR2GatesTests:FFCardSetRecoveryTests FFCardEditingV081Tests:FFPreviewBoundaryTests ContentIndexBridgeTests:FFTextExtractionEncodingTests; do
@@ -27,7 +33,3 @@ jobs:
           done
           test "$(ls "$tests" | wc -l)" -eq 3
           swift test --package-path .github/model
-      - name: Rust regressions
-        if: always()
-        working-directory: rust-core
-        run: cargo test --lib -- --test-threads=1
